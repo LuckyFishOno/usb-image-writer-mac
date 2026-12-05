@@ -1,0 +1,16 @@
+# Build output
+/build/
+/dist/
+/USB Image Writer.app/
+
+# Disk images never belong in the repository
+*.iso
+*.img
+*.dmg
+
+# Local agent notes (contain machine-specific paths)
+/.agent-memory/
+/.trail/
+
+.DS_Store
+__pycache__/

@@ -1,0 +1,11 @@
+--- a/libinstaller/syslxint.h
++++ b/libinstaller/syslxint.h
+@@ -17,7 +17,7 @@
+ 
+ #include "syslinux.h"
+ 
+-#if defined(__386__) || defined(__i386__) || defined(__x86_64__)
++#if defined(__386__) || defined(__i386__) || defined(__x86_64__) || defined(__aarch64__)
+ # define X86_MEM 1		/* Littleendian and unaligned safe */
+ #else
+ # define X86_MEM 0

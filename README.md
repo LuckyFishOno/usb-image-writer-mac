@@ -75,6 +75,6 @@ Command-line options (`--inspect`, `--make-fat32-image`, `--compare`, …) are l
 
 ## License
 
-[MIT](LICENSE). Bundled Syslinux components (`isohybrid.pl`, the `syslinux-mac` helper built from SYSLINUX 4.07, and their source archives) are GPL-2.0-or-later — see [vendor/SOURCES.md](vendor/SOURCES.md).
+[MIT](LICENSE). Bundled Syslinux components (`isohybrid.pl`, the `syslinux-mac` helper built from SYSLINUX 4.07, and their source archives) are GPL-2.0-or-later — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Not affiliated with Syslinux, Rufus or balenaEtcher.

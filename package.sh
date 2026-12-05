@@ -7,7 +7,7 @@ VERSION="${VERSION:-1.0}"
 export VERSION
 bash build.sh
 rm -rf dist; mkdir -p dist/stage
-cp -R "USB Image Writer.app" README.md README.zh-Hant.md LICENSE dist/stage/
+cp -R "USB Image Writer.app" README.md README.zh-Hant.md LICENSE THIRD_PARTY_NOTICES.md dist/stage/
 (cd dist/stage && /usr/bin/ditto -c -k --norsrc --noextattr . "../USB-Image-Writer-for-Mac-$VERSION.zip")
 rm -rf dist/stage
 (cd dist && /usr/bin/shasum -a 256 "USB-Image-Writer-for-Mac-$VERSION.zip" > "USB-Image-Writer-for-Mac-$VERSION.zip.sha256")

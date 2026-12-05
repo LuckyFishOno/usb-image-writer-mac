@@ -17,7 +17,7 @@ cp vendor/isohybrid.pl vendor/COPYING.syslinux vendor/syslinux-6.03.tar.xz vendo
 cp helpers/syslinux-mac.c helpers/syslinux-4.07-aarch64.patch "$app/Contents/Resources/"
 cp build/syslinux-mac "$app/Contents/Resources/syslinux-mac"
 /usr/bin/codesign --force --sign "$SIGN_IDENTITY" "$app/Contents/Resources/syslinux-mac"
-cp LICENSE "$app/Contents/Resources/LICENSE"
+cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 cp resources/AppIcon.icns "$app/Contents/Resources/"
 
 for arch in arm64 x86_64; do

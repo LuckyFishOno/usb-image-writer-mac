@@ -75,6 +75,6 @@ bash package.sh     # → dist/（發佈用 zip）
 
 ## 授權
 
-[MIT](LICENSE)。隨附的 Syslinux 元件（`isohybrid.pl`、由 SYSLINUX 4.07 建置的 `syslinux-mac` 輔助程式，以及它們的原始碼封存）採 GPL-2.0-or-later，見 [vendor/SOURCES.md](vendor/SOURCES.md)。
+[MIT](LICENSE)。隨附的 Syslinux 元件（`isohybrid.pl`、由 SYSLINUX 4.07 建置的 `syslinux-mac` 輔助程式，以及它們的原始碼封存）採 GPL-2.0-or-later，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 本專案與 Syslinux、Rufus、balenaEtcher 無關。

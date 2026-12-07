@@ -1,13 +1,25 @@
-<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
-  <channel>
-    <title>USB Image Writer for Mac</title>
-    <link>https://github.com/LuckyFishOno/usb-image-writer-mac/releases</link>
-    <description>Signed stable updates for USB Image Writer for Mac.</description>
-    <language>en</language>
-  </channel>
-</rss><!-- sparkle-signatures:
-edSignature: Qhfs3tMkn+FSiO8IKala5oSt18HpKLi5qebgSKgJ9H13Gh9jqXJeJg2dJfUCNTXsmwil3mALZeZLQBDTRUIACw==
-length: 644
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+    <channel>
+        <title>USB Image Writer for Mac</title>
+        <link>https://github.com/LuckyFishOno/usb-image-writer-mac/releases</link>
+        <description>Signed stable updates for USB Image Writer for Mac.</description>
+        <language>en</language>
+        <item>
+            <title>1.1</title>
+            <pubDate>Mon, 07 Dec 2026 09:53:25 +0800</pubDate>
+            <link>https://github.com/LuckyFishOno/usb-image-writer-mac/releases</link>
+            <sparkle:version>2</sparkle:version>
+            <sparkle:shortVersionString>1.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.zip" length="13496670" type="application/octet-stream" sparkle:edSignature="18Caus9MfKxnh5kS0By5B1Hzjxp4S7sitJ8hIqvFYZztTKXtPg0nLXE1qWbaYVLXcBRuV+mkNpxVlllXakUfCQ=="/>
+        </item>
+    </channel>
+</rss>
+<!-- sparkle-signatures:
+edSignature: K0Fj55rtw0MR7hamPMm6Qf1g0bnpx2wpnxMKkKoho4ExH8gFAhNl8kN5gAMfZc+XK7yyDhLF17avXxTz4cN+Bw==
+length: 1380
 -->

@@ -20,9 +20,8 @@ already requested update restart until the operation finishes. CLI commands and
   `io.github.luckyfishono.usb-image-writer-mac`. It is never included in the source
   tree, app, archive or feed. Allow Sparkle's `generate_appcast`
   access when macOS requests it.
-- The source feed initially has no releases. Publish the first signed archive
-  before replacing it with the generated feed. Version 1.0 has no updater; its
-  users must manually install version 1.1 once.
+- Publish each signed archive before publishing its feed entry. Version 1.0 has
+  no updater, so its users must manually install version 1.1 once.
 
 Sparkle archive signing is separate from Apple Developer ID signing/notarization;
 this app still uses ad-hoc code signing by default.

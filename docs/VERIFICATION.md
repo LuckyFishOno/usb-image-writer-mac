@@ -6,7 +6,7 @@ Test images: two Linux installer ISOs (about 5.9 GB, ISOLINUX 4.05). Both have a
 
 ## Version 1.1 (build 2) — 2026-12-05
 
-Local development build; not published yet.
+Initial local verification of version 1.1.
 
 | Check | Result |
 |---|---|
@@ -24,10 +24,10 @@ Local development build; not published yet.
 | Transfer speed, remaining time and cancellation affordance | ✅ Inspected English and Traditional Chinese write previews |
 | FAT32 with ISOLINUX 6.03 | ✅ Upstream BIOS fixture, matching `ldlinux.sys` and `ldlinux.c32`, file read-back passed and QEMU reached its COM32 menu |
 
-The signed ZIP/feed result above covers the earlier Sparkle package. The current
-app still needs a new release package after physical USB acceptance. On hardware,
-verify write/cancel, idle-sleep prevention, Dock progress and macOS notification
-delivery. Physical PC boot/install and UEFI are unverified.
+The signed ZIP/feed result above covers the earlier Sparkle package. On physical
+USB hardware, version 1.1 still needs verification of write/cancel, idle-sleep
+prevention, Dock progress and macOS notification delivery. Physical PC
+boot/install and UEFI are unverified.
 
 ### Follow-up review on 2026-12-06
 
@@ -45,6 +45,12 @@ delivery. Physical PC boot/install and UEFI are unverified.
 | Image output and BIOS boot | The exact output matched the source digest and the hybrid output matched the previous build. QEMU reached the menu for hybrid, legacy FAT32 and 6.03 FAT32. The exact copy of the CD-only ISO served as a negative control. |
 | Interface | Rendered six window states in English and Traditional Chinese. The Windows example uses the same FAT32 eligibility check as a selected ISO. Preview export reports a failure for an unwritable destination. |
 | Distribution | Tested the complete packaging script in an isolated build with a temporary signing key. Checked the ZIP checksum, the unpacked app signature and its self-test. The feed and archive checks also run with Python optimization enabled. |
+
+### Release package verification on 2026-12-07
+
+Rebuilt version 1.1 with the production Sparkle signing key and verified the
+feed and ZIP signatures, ZIP SHA-256, and the extracted Universal app's code
+signature and self-test.
 
 ## Version 1.0 (build 1) — 2026-12-04
 

@@ -11,7 +11,8 @@ already requested update restart until the operation finishes. CLI commands and
 ## Update source and trust
 
 - Feed: `https://raw.githubusercontent.com/LuckyFishOno/usb-image-writer-mac/main/appcast.xml`
-- Archives: GitHub Releases, `v<VERSION>/USB-Image-Writer-for-Mac-<VERSION>.zip`.
+- The public 1.1 release uses `v1.1/USB-Image-Writer-for-Mac-1.1.dmg` on GitHub
+  Releases. The local packaging command below produces a ZIP.
 - Both feed and archive must carry valid Ed25519 signatures. Archives are verified
   before extraction. The public key is in `resources/sparkle-public-key.txt` and is
   embedded as `SUPublicEDKey`.

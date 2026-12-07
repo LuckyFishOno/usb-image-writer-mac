@@ -29,7 +29,7 @@ The app inspects the image and recommends a method. **How was this detected?** s
 
 ## Download
 
-Get the zip from [Releases](https://github.com/LuckyFishOno/usb-image-writer-mac/releases), unzip it and move the app to Applications.
+Download the DMG from [Releases](https://github.com/LuckyFishOno/usb-image-writer-mac/releases), open it and drag USB Image Writer onto the Applications shortcut.
 
 The app isn't notarized. The first time, right-click it → **Open**, or run:
 

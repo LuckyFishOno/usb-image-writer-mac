@@ -29,7 +29,7 @@ App 會先檢查映像並建議寫入方式，點「**怎麼判斷的？**」可
 
 ## 下載
 
-到 [Releases](https://github.com/LuckyFishOno/usb-image-writer-mac/releases) 下載 zip，解壓縮後把 App 移到「應用程式」。
+到 [Releases](https://github.com/LuckyFishOno/usb-image-writer-mac/releases) 下載並開啟 DMG，將 USB Image Writer 拖到視窗內的「應用程式」捷徑。
 
 App 沒有經過 Apple 公證。第一次開啟請按右鍵 →「**打開**」，或執行：
 

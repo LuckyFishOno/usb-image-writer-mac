@@ -1,6 +1,6 @@
 # Syslinux upstream sources
 
-## Syslinux 6.03 (hybrid mode)
+## Syslinux 6.03 (hybrid mode and FAT32 installer for ISOLINUX 6.03)
 
 - Project: Syslinux 6.03, H. Peter Anvin and contributors.
 - Release archive: https://www.kernel.org/pub/linux/utils/boot/syslinux/syslinux-6.03.tar.xz
@@ -11,6 +11,7 @@
 - `COPYING.syslinux` is the archive's top-level COPYING (GPL version 2). The script permits GPL version 2 or later.
 - `syslinux-6.03.tar.xz` is the complete corresponding upstream source archive, also bundled in the App resources.
 - See `utils/isohybrid.in`, `mbr/isohdpfx.S` and the build files in the archive for the script/template sources.
+- `syslinux-mac-6.03` uses this archive's `libinstaller/` and `libfat/` along with the prebuilt BIOS boot sector, load image and MBR in `bios/`. The bundled `ldlinux-6.03.c32` is `bios/com32/elflink/ldlinux/ldlinux.c32` from the same archive. The helper build applies the same one-line Apple Silicon fix as for 4.07.
 
 ## SYSLINUX 4.07 (FAT32 mode)
 
@@ -21,4 +22,4 @@
 - `helpers/syslinux-mac.c` (GPL-2.0-or-later) is compiled with the archive's unmodified `libinstaller/` (`syslxmod.c`, `fs.c`, `setadv.c`) and `libfat/` sources, and with `bootsect`, `ldlinux.sys` and `mbr.bin` embedded through the archive's `bin2c.pl` (`tools/build-syslinux-helper.sh`).
 - `helpers/syslinux-4.07-aarch64.patch` is the only change: `libinstaller/syslxint.h` treats `__aarch64__` like x86 for unaligned little-endian access, so the helper builds for Apple Silicon.
 
-The locally written macOS UI and worker are in `USBImageWriter.swift`; they invoke the bundled Perl utility and the `syslinux-mac` helper as separate processes.
+The locally written macOS UI and worker are in `USBImageWriter.swift`. They invoke the bundled Perl utility and the installer for the selected version as separate processes.

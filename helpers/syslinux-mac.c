@@ -1,5 +1,5 @@
 /*
- * syslinux-mac: installs SYSLINUX 4.07 onto a FAT partition from macOS.
+ * syslinux-mac: installs the bundled SYSLINUX BIOS version onto a FAT partition from macOS.
  *
  * Copyright (C) 2026 USB Image Writer contributors
  * Based on syslinux-4.07/mtools/syslinux.c, Copyright 1998-2008 H. Peter Anvin,
@@ -12,7 +12,7 @@
  * (at your option) any later version; incorporated herein by reference.
  *
  * It is linked with the unmodified upstream libinstaller and libfat sources
- * from syslinux-4.07.tar.xz (see vendor/SOURCES.md).
+ * from the matching Syslinux release archive (see vendor/SOURCES.md).
  *
  * Differences from the upstream mtools installer: macOS cannot run mtools, so
  * the app writes LDLINUX.SYS through the mounted FAT volume (content from
@@ -136,7 +136,7 @@ static int install(int fd)
     /* The file on disk must be exactly what "emit" produced before we patch it */
     read_at(fd, filesect, SECTOR_SIZE, partition_offset + ((off_t)sectors[0] << SECTOR_SHIFT));
     if (memcmp(filesect, syslinux_ldlinux, SECTOR_SIZE))
-        die("LDLINUX.SYS content does not match SYSLINUX 4.07");
+        die("LDLINUX.SYS content does not match SYSLINUX " SYSLINUX_VERSION);
 
     patched = syslinux_patch(sectors, nsectors, 0, 0, NULL, NULL);
     if (patched < 0)
@@ -153,7 +153,7 @@ static int install(int fd)
 
     if (fsync(fd) < 0)
         die_errno("fsync");
-    printf("installed SYSLINUX 4.07: %d sectors mapped, first sector %llu\n",
+    printf("installed SYSLINUX " SYSLINUX_VERSION ": %d sectors mapped, first sector %llu\n",
            nsectors, (unsigned long long)sectors[0]);
     free(sectors);
     return 0;

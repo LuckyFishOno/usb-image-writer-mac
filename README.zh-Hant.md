@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-輕巧的 macOS 原生 App，把 ISO 映像寫入 USB。內建**和 Rufus 一樣的 FAT32 模式**，讓只能從光碟開機的 Linux 安裝 ISO 也能從 USB 開機。
+輕巧的 macOS 原生 App，把 ISO 映像寫入 USB。內建 **FAT32 模式**，讓只能從光碟開機的 Linux 安裝 ISO 也能從 USB 開機。
 
 ![USB Image Writer](docs/screenshot-zh-Hant.png)
 
@@ -22,7 +22,7 @@
 | 方式 | 做什麼 | Finder 中的 USB | 適合 |
 |---|---|---|---|
 | **完整複製映像** | 逐位元複製，和 `dd`／Etcher 相同 | 和映像相同 | 本來就能從 USB 開機的映像（`.img`、多數新版 ISO） |
-| **FAT32（和 Rufus 相同）**：*ISOLINUX ISO 建議使用* | MBR + FAT32 分割區，複製 ISO 裡所有檔案（加上 EFI 開機映像裡的 `EFI` 資料夾），安裝 SYSLINUX 4.07 | 一般可讀寫的 USB | 以 ISOLINUX 3.x／4.x 開機的 Linux ISO |
+| **FAT32**：*相容的 ISOLINUX ISO 建議使用* | 建立 MBR 與 FAT32 分割區，複製 ISO 檔案（加上 EFI 開機映像裡的 `EFI` 資料夾），並安裝相容的 SYSLINUX | 一般可讀寫的 USB | 以 ISOLINUX 3.x、4.x 或 6.03 開機的 Linux ISO |
 | **補上 USB 開機區** | 對副本執行 Syslinux `isohybrid`：只加上 MBR，其餘逐位元不變 | 唯讀光碟 | 想讓 ISO 內容保持原樣的 ISOLINUX ISO |
 
 App 會先檢查映像並建議寫入方式，點「**怎麼判斷的？**」可以看到依據（MBR／GPT 簽章、El Torito 記錄、ISOLINUX 版本、卷標）。
@@ -48,15 +48,23 @@ xattr -dr com.apple.quarantine "/Applications/USB Image Writer.app"
 
 寫入的內容會全部讀回比對，通過後才退出 USB。
 
+- 映像旁有 `.sha256` 或 `.md5` 檔（例如 `installer.iso.sha256`）時，App 會先核對校驗碼再動到 USB。兩種檔案都有時優先使用 SHA-256，校驗碼不符就停止。
+- 如果在可辨識的 ISOLINUX 或 GRUB 設定中找到與映像卷標不同的名稱，確認清除前會顯示提醒。
+- 寫入期間會防止 Mac 因閒置而睡眠。視窗顯示目前階段的速度與預估剩餘時間，Dock 圖示顯示整體進度。允許 macOS 通知後，即可收到寫入完成通知。
+- 按「**取消寫入**」會等到可安全停止時停止。如果已開始清除或寫入，請完整重寫 USB 後再使用。
+
+1.1 版起可用「**USB Image Writer › 檢查更新…**」取得經 Sparkle 簽章驗證的更新。
+「**自動檢查更新**」可開關每日檢查；安裝需要你確認，並會等 USB 作業完成才重新啟動。
+1.0 版使用者需要先手動安裝一次含 Sparkle 的新版。
+
 **注意**
 
-- FAT32 模式的 USB 名稱會設成 ISO 的卷標。**請不要改名**，安裝程式常靠這個名稱找檔案。
 - macOS 詢問時請允許存取卸除式卷宗。如果寫入被擋，請到「系統設定 › 隱私權與安全性 › 完整磁碟取用權限」打開本 App。
 
 ## 限制
 
-- 已測試 Legacy BIOS 開機（QEMU 與實體 USB），UEFI 尚未測試。
-- FAT32 模式需要 ISOLINUX 3.x／4.x，而且單一檔案不能 ≥ 4 GB。
+- 已在 QEMU 測試 Legacy BIOS 開機，先前版本也已測過實體 USB 寫入。UEFI 開機尚未驗證。
+- FAT32 模式需要 ISOLINUX 3.x、4.x 或 6.03，單一檔案須小於 4 GB。其他 6.x 版本需要對應的開機元件。
 - 不支援 Windows 安裝 ISO，也不是 Ventoy 式的多系統開機。
 
 ## 自行建置
@@ -69,12 +77,15 @@ bash package.sh     # → dist/（發佈用 zip）
 "./USB Image Writer.app/Contents/MacOS/USBImageWriter" --self-test
 ```
 
+第一次建置會下載並核對固定版本 Sparkle 的 SHA-256。打包更新需要維護者的簽章私鑰，
+詳見[更新與發佈設定](docs/UPDATES.md)。
+
 程式風格遵循 [Airbnb Swift Style Guide](https://github.com/airbnb/swift)，由 [SwiftFormat](https://github.com/nicklockwood/SwiftFormat)（`.swiftformat`）套用：提交前請執行 `swiftformat .`。
 
 指令列選項（`--inspect`、`--make-fat32-image`、`--compare`…）可用 `--help` 查看。`tests/verify_boot.py` 會用 QEMU 開機，確認開機選單有出現。測試紀錄見 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 授權
 
-[MIT](LICENSE)。隨附的 Syslinux 元件（`isohybrid.pl`、由 SYSLINUX 4.07 建置的 `syslinux-mac` 輔助程式，以及它們的原始碼封存）採 GPL-2.0-or-later，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+[MIT](LICENSE)。隨附的 Syslinux 元件及安裝輔助程式採 GPL-2.0-or-later，見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 本專案與 Syslinux、Rufus、balenaEtcher 無關。

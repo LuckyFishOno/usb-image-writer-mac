@@ -2,7 +2,7 @@
 
 [繁體中文](README.zh-Hant.md)
 
-A small native macOS app that writes ISO images to USB drives — including a **Rufus-style FAT32 mode**, so Linux installer ISOs that only boot from CD can boot from USB too.
+A small native macOS app that writes ISO images to USB drives — including a **FAT32 mode**, so Linux installer ISOs that only boot from CD can boot from USB too.
 
 ![USB Image Writer](docs/screenshot-en.png)
 
@@ -22,7 +22,7 @@ I couldn't find a Mac app that does what Rufus does, so I wrote one.
 | Method | What it does | Drive in Finder | Use it for |
 |---|---|---|---|
 | **Write image as-is** | Byte-for-byte copy, like `dd` / Etcher | Same as the image | Images that already boot from USB (`.img`, most modern ISOs) |
-| **FAT32 (like Rufus)** — *recommended for ISOLINUX ISOs* | MBR + FAT32 partition, copies every file from the ISO (plus the `EFI` folder from its EFI boot image), installs SYSLINUX 4.07 | Normal writable drive | Linux ISOs that boot with ISOLINUX 3.x / 4.x |
+| **FAT32** — *recommended for compatible ISOLINUX ISOs* | MBR + FAT32 partition, copies ISO files (plus the `EFI` folder from its EFI boot image) and installs a compatible SYSLINUX boot loader | Normal writable drive | Linux ISOs that boot with ISOLINUX 3.x, 4.x or 6.03 |
 | **Add USB boot sector** | Runs Syslinux `isohybrid` on a copy: adds an MBR, everything else stays byte for byte | Read-only disc | ISOLINUX ISOs, when you want the ISO kept unchanged |
 
 The app inspects the image and recommends a method. **How was this detected?** shows the evidence (MBR / GPT signature, El Torito record, ISOLINUX version, volume label).
@@ -48,15 +48,24 @@ Requires macOS 12 or later (Apple Silicon or Intel).
 
 Everything written is read back and compared before the drive is ejected.
 
+- With an adjacent `.sha256` or `.md5` file (for example, `installer.iso.sha256`), the app checks the source before touching the drive. SHA-256 takes priority when both exist. A mismatch stops the write.
+- The erase confirmation warns when a volume label in a recognized ISOLINUX or GRUB configuration differs from the image's volume label.
+- macOS stays awake during the write. The window shows speed and estimated time for the current step, and the Dock icon shows overall progress. Allow macOS notifications to see when the write finishes.
+- **Cancel Write** stops at the next safe point. If erasing or writing has started, rewrite the entire drive before using it.
+
+Starting with version 1.1, use **USB Image Writer › Check for Updates…** to get
+signed updates through Sparkle. **Automatically Check for Updates** controls the
+daily checks; installing requires your confirmation and waits for USB operations
+to finish. Version 1.0 users must install the first Sparkle-enabled version manually.
+
 **Notes**
 
-- In FAT32 mode the drive is named after the ISO's volume label. **Don't rename it** — installers often find their files by that label.
 - If macOS asks, allow access to removable volumes. If writing is blocked, turn on the app under System Settings › Privacy & Security › Full Disk Access.
 
 ## Limitations
 
-- Legacy BIOS boot is tested (QEMU and a real USB stick). UEFI is not tested.
-- FAT32 mode needs ISOLINUX 3.x / 4.x and no single file ≥ 4 GB.
+- Legacy BIOS boot is tested in QEMU. Physical USB writing is tested on earlier builds. UEFI boot is unverified.
+- FAT32 mode needs ISOLINUX 3.x, 4.x or 6.03 and no single file ≥ 4 GB. Other 6.x builds require matching boot components that are not bundled.
 - Windows installer ISOs and Ventoy-style multi-boot are not supported.
 
 ## Building from source
@@ -69,12 +78,15 @@ bash package.sh     # → dist/ (release zip)
 "./USB Image Writer.app/Contents/MacOS/USBImageWriter" --self-test
 ```
 
+The first build downloads a checksum-pinned Sparkle framework. Packaging signed
+updates requires the maintainer's signing key; see [update and release setup](docs/UPDATES.md).
+
 Code style follows the [Airbnb Swift Style Guide](https://github.com/airbnb/swift), enforced with [SwiftFormat](https://github.com/nicklockwood/SwiftFormat) (`.swiftformat`): run `swiftformat .` before committing.
 
 Command-line options (`--inspect`, `--make-fat32-image`, `--compare`, …) are listed with `--help`. `tests/verify_boot.py` boots images in QEMU to check that the boot menu appears. Test results are in [docs/VERIFICATION.md](docs/VERIFICATION.md).
 
 ## License
 
-[MIT](LICENSE). Bundled Syslinux components (`isohybrid.pl`, the `syslinux-mac` helper built from SYSLINUX 4.07, and their source archives) are GPL-2.0-or-later — see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE). Bundled Syslinux components and installer helpers are GPL-2.0-or-later. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Not affiliated with Syslinux, Rufus or balenaEtcher.

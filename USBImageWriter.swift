@@ -3,8 +3,11 @@ import CryptoKit
 import Darwin
 import DiskArbitration
 import IOKit
+import IOKit.pwr_mgt
 import Security
+import Sparkle
 import UniformTypeIdentifiers
+import UserNotifications
 
 // MARK: - Lang
 
@@ -119,30 +122,35 @@ struct USB: Codable {
 
 func volumeDisks(_ mount: String) throws -> Set<String> {
   let info = try diskInfo(mount)
-  var result = Set<String>()
-  if let parent = info["ParentWholeDisk"] as? String {
-    result.insert(parent)
+  guard let parent = info["ParentWholeDisk"] as? String, !parent.isEmpty else {
+    throw Failure(t("無法確認卷宗所在的磁碟。", "Could not identify the disk containing the volume."))
   }
-  if let container = info["APFSContainerReference"] as? String {
-    let d = try run("/usr/sbin/diskutil", ["apfs", "list", "-plist"], timeout: 20)
-    let all = try PropertyListSerialization.propertyList(from: d, format: nil) as? [String: Any] ?? [:]
-    for item in all["Containers"] as? [[String: Any]] ?? [] where item["ContainerReference"] as? String == container {
-      for store in item["PhysicalStores"] as? [[String: Any]] ?? [] {
-        if let id = store["DeviceIdentifier"] as? String {
-          let storeInfo = try diskInfo(id)
-          if let parent = storeInfo["ParentWholeDisk"] as? String {
-            result.insert(parent)
-          }
-        }
-      }
-    }
+  guard let container = info["APFSContainerReference"] as? String else {
+    try require((info["FilesystemType"] as? String)?.lowercased() != "apfs", t(
+      "無法確認 APFS 容器，已停止。",
+      "Could not identify the APFS container; stopped."
+    ))
+    return [parent]
   }
-  // On an external startup system, fail closed if its physical store could not be resolved.
-  if mount == "/" && info["Internal"] as? Bool == false {
-    try require(
-      result.contains(where: { $0.range(of: "^disk[0-9]+$", options: .regularExpression) != nil }),
-      t("無法確認目前的系統磁碟，已停止列出寫入目標。", "Could not identify the current startup disk, so no targets are listed.")
-    )
+  let data = try run("/usr/sbin/diskutil", ["apfs", "list", "-plist", container], timeout: 20)
+  let list = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+  let item = (list?["Containers"] as? [[String: Any]])?.first { $0["ContainerReference"] as? String == container }
+  return try apfsVolumeDisks(parent: parent, stores: item?["PhysicalStores"] as? [[String: Any]], lookup: diskInfo)
+}
+
+/// Every backing store must resolve before an APFS source or startup volume can be ruled out as a write target.
+func apfsVolumeDisks(parent: String, stores: [[String: Any]]?, lookup: (String) throws -> [String: Any]) throws -> Set<String> {
+  let unresolved = Failure(t("無法確認 APFS 的實體磁碟，已停止。", "Could not identify the disks backing the APFS volume; stopped."))
+  guard let stores, !stores.isEmpty else { throw unresolved }
+  var result: Set<String> = [parent]
+  for store in stores {
+    guard
+      let id = store["DeviceIdentifier"] as? String, !id.isEmpty,
+      let whole = try lookup(id)["ParentWholeDisk"] as? String,
+      whole.range(of: "^disk[0-9]+$", options: .regularExpression) != nil,
+      whole != parent
+    else { throw unresolved }
+    result.insert(whole)
   }
   return result
 }
@@ -250,7 +258,7 @@ enum WriteMode: String, Codable, CaseIterable {
   var title: String {
     switch self {
     case .exact: return t("完整複製映像", "Write image as-is")
-    case .fat32: return t("FAT32（和 Rufus 相同）", "FAT32 (like Rufus)")
+    case .fat32: return "FAT32"
     case .hybrid: return t("補上 USB 開機區（保持 ISO 原樣）", "Add USB boot sector (ISO kept as-is)")
     }
   }
@@ -265,8 +273,8 @@ enum WriteMode: String, Codable, CaseIterable {
 
     case .fat32:
       return t(
-        "建立 FAT32 分割區，複製 ISO 裡的所有檔案，再安裝 SYSLINUX 4.07 開機程式。USB 可讀寫、Finder 看得到檔案。給 ISOLINUX 4.x 以下的 Linux ISO，Legacy BIOS 開機。USB 名稱會設成 ISO 的卷標，請不要改名。",
-        "Creates a FAT32 partition, copies every file from the ISO and installs the SYSLINUX 4.07 boot loader. The drive is writable and its files show in Finder. For Linux ISOs with ISOLINUX 4.x or older; Legacy BIOS boot. The drive is named after the ISO's label — don't rename it."
+        "建立可讀寫的 FAT32 分割區，複製 ISO 檔案並安裝對應的 SYSLINUX。適用於 ISOLINUX 3.x、4.x 或 6.03 的 Linux ISO（Legacy BIOS）。",
+        "Creates a writable FAT32 partition, copies the ISO files and installs the matching SYSLINUX boot loader. For Linux ISOs with ISOLINUX 3.x, 4.x or 6.03 (Legacy BIOS)."
       )
 
     case .hybrid:
@@ -303,14 +311,22 @@ struct Analysis {
   let hasElTorito: Bool
   let hybridError: String?
   var isolinux: String? = nil
-  var fat32Error: String? = nil
+  var alreadyHybrid = false
 
   var hybridOK: Bool {
     hybridError == nil
   }
 
+  var fat32Error: String? {
+    fat32Problem(self)
+  }
+
   var fat32OK: Bool {
     fat32Error == nil
+  }
+
+  var fatBootloader: FATBootloader? {
+    isolinux.flatMap(FATBootloader.init(isolinux:))
   }
 
   var usbReady: Bool {
@@ -355,7 +371,10 @@ struct Analysis {
       (
         fat32OK,
         fat32OK
-          ? t("可做 FAT32：", "FAT32 possible: ") + (isolinux ?? "") + t("，卷標 ", ", label ") + label + t(
+          ? t("可做 FAT32：", "FAT32 possible: ") + (isolinux ?? "") + " → SYSLINUX \(fatBootloader?.rawValue ?? "–")" + t(
+            "，卷標 ",
+            ", label "
+          ) + label + t(
             " 可直接當 USB 名稱",
             " fits as the drive name"
           )
@@ -411,6 +430,14 @@ struct Analysis {
     return (.info, t("不是 ISO，將逐位元原樣寫入。", "Not an ISO; it will be written byte for byte."))
   }
 
+  func requiredBytes(for mode: WriteMode) -> UInt64 {
+    if mode == .fat32 {
+      return bytes + 64 * 1024 * 1024
+    }
+    let alignment: UInt64 = mode == .hybrid && !alreadyHybrid ? 255 * 63 * 512 : 512
+    return bytes + (alignment - bytes % alignment) % alignment
+  }
+
   func available(_ m: WriteMode) -> Bool {
     m == .exact || (m == .fat32 ? fat32OK : hybridOK)
   }
@@ -437,7 +464,7 @@ func analyze(_ url: URL) throws -> Analysis {
     let record = try f.read(upToCount: 2048) ?? Data()
     if pvd.count == 2048 && pvd[0] == 1 && String(data: pvd[1..<6], encoding: .ascii) == "CD001" {
       isISO = true
-      label = String(data: pvd[40..<72], encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+      label = primaryVolumeLabel(pvd)
       elTorito = record.count == 2048 && record[0] == 0 && String(data: record[
         7..<30
       ], encoding: .ascii) == "EL TORITO SPECIFICATION"
@@ -446,10 +473,11 @@ func analyze(_ url: URL) throws -> Analysis {
   let boot = head.count >= 512 && head[510] == 0x55 && head[511] == 0xaa
   let gpt = head.count >= 520 && String(data: head[512..<520], encoding: .ascii) == "EFI PART"
   var hybridError: String?
+  var alreadyHybrid = false
   if !isISO {
     hybridError = t("不是 ISO 9660 映像。", "Not an ISO 9660 image.")
   } else {
-    do { _ = try inspectISO(url) } catch { hybridError = error.localizedDescription }
+    do { alreadyHybrid = try inspectISO(url).hybrid } catch { hybridError = error.localizedDescription }
   }
   var a = Analysis(
     url: url,
@@ -461,9 +489,14 @@ func analyze(_ url: URL) throws -> Analysis {
     hasElTorito: elTorito,
     hybridError: hybridError
   )
+  a.alreadyHybrid = alreadyHybrid
   a.isolinux = elTorito ? isolinuxVersion(url) : nil
-  a.fat32Error = fat32Problem(a)
   return a
+}
+
+func primaryVolumeLabel(_ descriptor: Data) -> String {
+  let padding = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\0"))
+  return String(data: descriptor[40..<72], encoding: .ascii)?.trimmingCharacters(in: padding) ?? ""
 }
 
 /// "ISOLINUX 4.05" from the El Torito boot image, if the ISO boots with ISOLINUX.
@@ -487,16 +520,48 @@ func isolinuxVersion(_ url: URL) -> String? {
 
 /// Characters a FAT volume label may hold (upper case only, so LABEL= in boot configs still matches).
 let fatLabelCharacters = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !#$%&'()-@^_`{}~")
+
+// MARK: - FATBootloader
+
+enum FATBootloader: String {
+  case legacy = "4.07"
+  case version603 = "6.03"
+
+  // MARK: Lifecycle
+
+  init?(isolinux: String) {
+    let version = isolinux.dropFirst("ISOLINUX ".count)
+    if version == "6.03" {
+      self = .version603
+    } else if let major = Int(version.prefix(while: \.isNumber)), (3...4).contains(major) {
+      self = .legacy
+    } else {
+      return nil
+    }
+  }
+
+  // MARK: Internal
+
+  var helperName: String {
+    self == .legacy ? "syslinux-mac" : "syslinux-mac-\(rawValue)"
+  }
+
+  func coreModule() throws -> Data? {
+    guard self == .version603 else { return nil }
+    let module = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/ldlinux-\(rawValue).c32")
+    return try Data(contentsOf: module)
+  }
+}
+
 func fat32Problem(_ a: Analysis) -> String? {
   guard a.isISO, a.hasElTorito else { return t("不是可開機的 ISO。", "Not a bootable ISO.") }
   guard let v = a.isolinux else { return t(
     "這個 ISO 不是用 ISOLINUX 開機（例如 Windows 或 GRUB 的 ISO）。",
     "This ISO doesn't boot with ISOLINUX (for example a Windows or GRUB ISO)."
   ) }
-  let major = Int(v.dropFirst("ISOLINUX ".count).prefix { $0.isNumber }) ?? 0
-  guard major >= 3, major <= 4 else { return v + t(
-    " 需要相同版本的 SYSLINUX，目前只內建 4.07（支援 3.x、4.x）。",
-    " needs a matching SYSLINUX; only 4.07 is bundled (for 3.x and 4.x)."
+  guard a.fatBootloader != nil else { return v + t(
+    " 需要相容的 SYSLINUX。目前的 FAT32 模式支援 ISOLINUX 3.x、4.x 和 6.03。",
+    " needs a compatible SYSLINUX. FAT32 mode supports ISOLINUX 3.x, 4.x and 6.03."
   ) }
   guard !a.label.isEmpty, a.label.count <= 11, a.label.allSatisfy({ fatLabelCharacters.contains($0) }) else {
     return t(
@@ -537,7 +602,7 @@ func inspectISO(_ url: URL) throws -> ISO {
     pvd.count == 2048 && pvd[0] == 1 && String(data: pvd[1..<6], encoding: .ascii) == "CD001",
     t("不是 ISO 9660 映像。", "Not an ISO 9660 image.")
   )
-  let label = String(data: pvd[40..<72], encoding: .ascii)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+  let label = primaryVolumeLabel(pvd)
   let record = try f.read(upToCount: 2048) ?? Data()
   try require(
     record.count == 2048 && record[0] == 0 && String(data: record[7..<30], encoding: .ascii) == "EL TORITO SPECIFICATION",
@@ -597,6 +662,149 @@ func mbrID(_ url: URL, bytes: UInt64) throws -> UInt32 {
   return v == 0 ? 1 : v
 }
 
+// MARK: - ImageChecksum
+
+struct ImageChecksum {
+  enum Algorithm: String, CaseIterable {
+    case sha256 = "SHA-256"
+    case md5 = "MD5"
+
+    var fileExtension: String {
+      self == .sha256 ? "sha256" : "md5"
+    }
+
+    var length: Int {
+      self == .sha256 ? 64 : 32
+    }
+  }
+
+  let value: String
+  let algorithm: Algorithm
+
+  static func adjacent(to source: URL) throws -> ImageChecksum? {
+    for algorithm in Algorithm.allCases {
+      let urls = [source, source.deletingPathExtension()].map { $0.appendingPathExtension(algorithm.fileExtension) }
+      var values = Set<String>()
+      for url in Set(urls) where FileManager.default.fileExists(atPath: url.path) {
+        guard
+          let text = try readSmallText(url, limit: 1024 * 1024),
+          let value = digest(in: text, name: source.lastPathComponent, algorithm: algorithm)
+        else {
+          throw Failure(t(
+            "無法從「\(url.lastPathComponent)」讀取這個映像的校驗碼。",
+            "Could not read a checksum for this image from “\(url.lastPathComponent)”."
+          ))
+        }
+        values.insert(value)
+      }
+      if values.count > 1 {
+        throw Failure(t("相鄰校驗碼檔的內容不一致。", "The adjacent checksum files disagree."))
+      }
+      if let value = values.first {
+        return ImageChecksum(value: value, algorithm: algorithm)
+      }
+    }
+    return nil
+  }
+
+  static func digest(in text: String, name: String, algorithm: Algorithm) -> String? {
+    let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+      .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    let head = algorithm.fileExtension.uppercased() + " ("
+    let values = lines.compactMap { line -> String? in
+      if line.uppercased().hasPrefix(head), let separator = line.range(of: ") = ", options: .backwards) {
+        let file = String(line[line.index(line.startIndex, offsetBy: head.count)..<separator.lowerBound])
+        guard file == name || file == "./" + name else { return nil }
+        return validDigest(String(line[separator.upperBound...]), algorithm)
+      }
+      let digest = String(line.prefix(algorithm.length))
+      let suffix = line.dropFirst(digest.count)
+      if suffix.isEmpty, lines.count == 1 {
+        return validDigest(digest, algorithm)
+      }
+      guard suffix.first?.isWhitespace == true else { return nil }
+      let file = String(suffix.drop(while: \.isWhitespace))
+      let normalized = file.hasPrefix("*") ? String(file.dropFirst()) : file
+      guard normalized == name || normalized == "./" + name else { return nil }
+      return validDigest(digest, algorithm)
+    }
+    let unique = Set(values)
+    return unique.count == 1 ? unique.first : nil
+  }
+
+  static func validDigest(_ digest: String, _ algorithm: Algorithm) -> String? {
+    guard
+      digest.utf8.count == algorithm.length,
+      digest.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+    else { return nil }
+    return digest.lowercased()
+  }
+
+  func verify(_ actual: String) throws {
+    try require(actual == value, t(
+      "映像的 \(algorithm.rawValue) 與相鄰校驗碼不符。請重新下載映像。",
+      "The image's \(algorithm.rawValue) does not match the adjacent checksum. Download the image again."
+    ))
+  }
+}
+
+func readSmallText(_ url: URL, limit: Int) throws -> String? {
+  let handle = open(url.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW)
+  guard handle >= 0 else { return nil }
+  let file = FileHandle(fileDescriptor: handle, closeOnDealloc: true)
+  defer { try? file.close() }
+  var info = stat()
+  guard fstat(handle, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return nil }
+  let data = try file.read(upToCount: limit + 1) ?? Data()
+  guard data.count <= limit else { return nil }
+  return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+}
+
+// MARK: - ImageStamp
+
+struct ImageStamp: Equatable {
+  init(_ source: URL) throws {
+    var info = stat()
+    try require(stat(source.path, &info) == 0, t("無法確認來源映像。", "Could not check the source image."))
+    fields = [
+      Int64(info.st_dev),
+      Int64(bitPattern: info.st_ino),
+      info.st_size,
+      Int64(info.st_mtimespec.tv_sec),
+      Int64(info.st_mtimespec.tv_nsec),
+      Int64(info.st_ctimespec.tv_sec),
+      Int64(info.st_ctimespec.tv_nsec),
+    ]
+  }
+
+  let fields: [Int64]
+
+  func check(_ source: URL) throws {
+    try require(try self == ImageStamp(source), t("來源映像在處理期間被改動。", "The source image changed during processing."))
+  }
+}
+
+func verifyAdjacentChecksum(_ source: URL, job: WriteJob?, progress: (Double, String) -> Void) throws -> ImageStamp? {
+  guard let checksum = try ImageChecksum.adjacent(to: source) else { return nil }
+  let stamp = try ImageStamp(source)
+  progress(0, t("核對映像 \(checksum.algorithm.rawValue)…", "Checking image \(checksum.algorithm.rawValue)…"))
+  let file = try FileHandle(forReadingFrom: source)
+  defer { try? file.close() }
+  var sha = SHA256()
+  var md5 = Insecure.MD5()
+  while let data = try file.read(upToCount: 8 * 1024 * 1024), !data.isEmpty {
+    try job?.checkCancellation()
+    if checksum.algorithm == .sha256 {
+      sha.update(data: data)
+    } else {
+      md5.update(data: data)
+    }
+  }
+  try checksum.verify(checksum.algorithm == .sha256 ? hex(sha.finalize()) : hex(md5.finalize()))
+  try stamp.check(source)
+  return stamp
+}
+
 // MARK: - Prepared
 
 struct Prepared: Codable { let bytes: UInt64
@@ -604,8 +812,16 @@ struct Prepared: Codable { let bytes: UInt64
   let sourceSHA256: String
 }
 
-func prepare(_ source: URL, _ output: URL, mode: WriteMode, progress: (Double, String) -> Void) throws -> Prepared {
+func prepare(
+  _ source: URL,
+  _ output: URL,
+  mode: WriteMode,
+  job: WriteJob? = nil,
+  progress: (Double, String) -> Void
+) throws -> Prepared {
   let iso = try inspectImage(source, mode)
+  let checksum = try ImageChecksum.adjacent(to: source)
+  let stamp = try ImageStamp(source)
   try require(
     !FileManager.default.fileExists(atPath: output.path),
     t("輸出檔已存在，請換一個檔名。", "The output file already exists. Choose another name.")
@@ -620,22 +836,34 @@ func prepare(_ source: URL, _ output: URL, mode: WriteMode, progress: (Double, S
     UInt64(max(0, available)) > iso.bytes + 16 * 1024 * 1024,
     t("Mac 的可用空間不足，至少需要和映像一樣大的空間。", "Not enough free space on your Mac; at least the size of the image is needed.")
   )
+  var ownsOutput = false
+  var finished = false
+  defer {
+    if ownsOutput && !finished {
+      try? FileManager.default.removeItem(at: output)
+    }
+  }
+  try job?.checkCancellation()
   progress(0.02, t("複製映像…", "Copying image…"))
   let cloned = source.path.withCString { s in output.path.withCString { d in clonefile(s, d, 0) } } == 0
+  ownsOutput = cloned
   if !cloned {
     let src = try FileHandle(forReadingFrom: source)
     defer { try? src.close() }
     let fd = open(output.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, S_IRUSR | S_IWUSR)
     try require(fd >= 0, t("無法建立輸出檔。", "Could not create the output file."))
+    ownsOutput = true
     let dst = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     var total: UInt64 = 0
     while let b = try src.read(upToCount: 8 * 1024 * 1024), !b.isEmpty {
+      try job?.checkCancellation()
       try dst.write(contentsOf: b)
       total += UInt64(b.count)
       progress(0.02 + 0.18 * Double(total) / Double(iso.bytes), t("複製映像…", "Copying image…"))
     }
     try dst.close()
   }
+  try job?.checkCancellation()
   try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
   do {
     progress(0.22, mode == .hybrid ? t("加上 USB 開機區…", "Adding the USB boot sector…") : t("準備映像…", "Preparing image…"))
@@ -643,7 +871,7 @@ func prepare(_ source: URL, _ output: URL, mode: WriteMode, progress: (Double, S
       let id = try mbrID(source, bytes: iso.bytes)
       _ = try run("/usr/bin/perl", [(try perlURL()).path, "-h", "255", "-s", "63", "-id", String(id), output.path])
     }
-    if mode == .exact && iso.bytes % 512 != 0 {
+    if (mode == .exact || iso.hybrid) && iso.bytes % 512 != 0 {
       let tail = try FileHandle(forWritingTo: output)
       try tail.seekToEnd()
       try tail.write(contentsOf: Data(repeating: 0, count: Int(512 - iso.bytes % 512)))
@@ -658,23 +886,33 @@ func prepare(_ source: URL, _ output: URL, mode: WriteMode, progress: (Double, S
     }
     var sh = SHA256()
     var dh = SHA256()
+    var md5 = Insecure.MD5()
     let start: UInt64 = mode == .hybrid ? 512 : 0
     if start > 0 {
-      sh.update(data: try src.read(upToCount: Int(start)) ?? Data())
+      let header = try src.read(upToCount: Int(start)) ?? Data()
+      sh.update(data: header)
+      if checksum?.algorithm == .md5 {
+        md5.update(data: header)
+      }
       dh.update(data: try dst.read(upToCount: Int(start)) ?? Data())
     }
     var position = start
     while position < iso.bytes {
+      try job?.checkCancellation()
       let n = Int(min(UInt64(8 * 1024 * 1024), iso.bytes - position))
       let a = try src.read(upToCount: n) ?? Data()
       let b = try dst.read(upToCount: n) ?? Data()
       try require(a.count == n && a == b, t("處理過程改動了映像的資料區，已停止。", "Processing changed the image's data area; stopped."))
       sh.update(data: a)
+      if checksum?.algorithm == .md5 {
+        md5.update(data: a)
+      }
       dh.update(data: b)
       position += UInt64(n)
       progress(0.25 + 0.7 * Double(position) / Double(iso.bytes), t("逐位元核對映像…", "Checking image byte for byte…"))
     }
     while let b = try dst.read(upToCount: 8 * 1024 * 1024), !b.isEmpty {
+      try job?.checkCancellation()
       try require(!b.contains(where: { $0 != 0 }), t("映像尾端的填補不是零。", "The image's tail padding is not zero."))
       dh.update(data: b)
     }
@@ -682,11 +920,16 @@ func prepare(_ source: URL, _ output: URL, mode: WriteMode, progress: (Double, S
       try inspectImage(source, mode).bytes == iso.bytes,
       t("來源檔案在處理期間被改動。", "The source file changed during processing.")
     )
-    let result = Prepared(bytes: made.bytes, sha256: hex(dh.finalize()), sourceSHA256: hex(sh.finalize()))
+    let sourceHash = hex(sh.finalize())
+    if let checksum {
+      try checksum.verify(checksum.algorithm == .sha256 ? sourceHash : hex(md5.finalize()))
+    }
+    try stamp.check(source)
+    try job?.checkCancellation()
+    let result = Prepared(bytes: made.bytes, sha256: hex(dh.finalize()), sourceSHA256: sourceHash)
     progress(1, t("映像已準備好，內容核對通過。", "Image prepared and checked."))
+    finished = true
     return result
-  } catch { try? FileManager.default.removeItem(at: output)
-    throw error
   }
 }
 
@@ -698,7 +941,12 @@ struct Comparison { let length: UInt64
   let shaA: String
   let shaB: String
   let differing: UInt64
+  let rangeCount: UInt64
   let ranges: [(UInt64, UInt64)]
+
+  var matchesReference: Bool {
+    sizeA <= sizeB && differing == 0
+  }
 }
 
 /// Opens a regular file, or an external USB disk read-only.
@@ -740,6 +988,8 @@ func compare(_ a: String, _ b: String) throws -> Comparison {
   var position: UInt64 = 0
   var differing: UInt64 = 0
   var ranges = [(UInt64, UInt64)]()
+  var rangeCount: UInt64 = 0
+  var previousDifference: UInt64?
   func fill(_ fd: Int32, _ buffer: inout [UInt8], _ count: Int) throws {
     // Raw devices need 512-byte multiples; the extra bytes are ignored.
     let want = (count + 511) / 512 * 512
@@ -763,11 +1013,17 @@ func compare(_ a: String, _ b: String) throws -> Comparison {
       for i in 0..<n where ba[i] != bb[i] {
         let at = position + UInt64(i)
         differing += 1
-        if let last = ranges.last, last.0 + last.1 == at {
-          ranges[ranges.count - 1].1 += 1
+        if previousDifference.map({ $0 + 1 == at }) == true {
+          if rangeCount <= 50 {
+            ranges[ranges.count - 1].1 += 1
+          }
         } else {
-          ranges.append((at, 1))
+          rangeCount += 1
+          if rangeCount <= 50 {
+            ranges.append((at, 1))
+          }
         }
+        previousDifference = at
       }
     }
     position += UInt64(n)
@@ -779,6 +1035,7 @@ func compare(_ a: String, _ b: String) throws -> Comparison {
     shaA: hex(ha.finalize()),
     shaB: hex(hb.finalize()),
     differing: differing,
+    rangeCount: rangeCount,
     ranges: ranges
   )
 }
@@ -793,14 +1050,14 @@ func compareCommand(_ a: String, _ b: String) throws -> Int32 {
   if r.sizeA > r.sizeB {
     print("NOTE: B is shorter than A; the last \(r.sizeA - r.sizeB) bytes of A were not compared.")
   }
-  if r.differing == 0 {
-    print("RESULT: IDENTICAL")
+  if r.matchesReference {
+    print(r.sizeA == r.sizeB ? "RESULT: IDENTICAL" : "RESULT: IDENTICAL over the full reference length")
     return 0
   }
-  print("RESULT: DIFFERENT — \(r.differing) bytes in \(r.ranges.count) range(s)")
-  for (at, n) in r.ranges.prefix(50) { print(String(format: "  0x%010llx – 0x%010llx  (%llu bytes)", at, at + n - 1, n)) }
-  if r.ranges.count > 50 {
-    print("  … \(r.ranges.count - 50) more range(s)")
+  print("RESULT: DIFFERENT — \(r.differing) differing bytes in the compared prefix, \(r.rangeCount) range(s)")
+  for (at, n) in r.ranges { print(String(format: "  0x%010llx – 0x%010llx  (%llu bytes)", at, at + n - 1, n)) }
+  if r.rangeCount > 50 {
+    print("  … \(r.rangeCount - 50) more range(s)")
   }
   return 2
 }
@@ -808,6 +1065,103 @@ func compareCommand(_ a: String, _ b: String) throws -> Int32 {
 // MARK: - Cancelled
 
 struct Cancelled: Error { }
+
+// MARK: - WriteJob
+
+/// Cancellation is cooperative. The first destructive step and the final verification are atomic with respect to requests.
+final class WriteJob {
+
+  // MARK: Internal
+
+  var canCancel: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return !cancelled && !finishing
+  }
+
+  var needsRewrite: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return modified && !finishing
+  }
+
+  func requestCancellation() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !finishing else { return false }
+    cancelled = true
+    return true
+  }
+
+  func checkCancellation() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    if cancelled {
+      throw Cancelled()
+    }
+  }
+
+  func beginChangingDisk() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    if cancelled {
+      throw Cancelled()
+    }
+    modified = true
+  }
+
+  func finishVerification() throws {
+    lock.lock()
+    defer { lock.unlock() }
+    if cancelled {
+      throw Cancelled()
+    }
+    finishing = true
+  }
+
+  // MARK: Private
+
+  private let lock = NSLock()
+  private var cancelled = false
+  private var finishing = false
+  private var modified = false
+
+}
+
+func preventIdleSleep() -> IOPMAssertionID? {
+  var assertion: IOPMAssertionID = 0
+  let status = IOPMAssertionCreateWithName(
+    kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+    IOPMAssertionLevel(kIOPMAssertionLevelOn),
+    "USB Image Writer: writing and verifying USB" as CFString,
+    &assertion
+  )
+  if status == kIOReturnSuccess {
+    return assertion
+  }
+  logLine("could not prevent idle sleep: \(status)")
+  return nil
+}
+
+// MARK: - TransferRate
+
+struct TransferRate {
+  let started = ProcessInfo.processInfo.systemUptime
+
+  func detail(_ completed: UInt64, _ total: UInt64) -> String {
+    let counts = "\(sizeText(completed)) / \(sizeText(total))"
+    let elapsed = ProcessInfo.processInfo.systemUptime - started
+    guard elapsed >= 0.5, completed > 0, completed < total else { return counts }
+    let rate = Double(completed) / elapsed
+    let remaining = (Double(total - completed) / rate).rounded(.up)
+    let formatter = DateComponentsFormatter()
+    formatter.unitsStyle = .abbreviated
+    formatter.allowedUnits = [.hour, .minute, .second]
+    formatter.maximumUnitCount = 2
+    guard let duration = formatter.string(from: remaining) else { return counts }
+    return counts + " · \(sizeText(UInt64(rate)))/s · " + t("本階段約剩 \(duration)", "~\(duration) left in this step")
+  }
+}
 
 // MARK: - PermissionBlocked
 
@@ -964,12 +1318,15 @@ func copyVerify(
   _ source: FileHandle,
   _ fd: Int32,
   _ bytes: UInt64,
+  job: WriteJob? = nil,
   _ progress: (Double, String) throws -> Void
 ) throws -> String {
   var inputHash = SHA256()
   var readHash = SHA256()
   var total: UInt64 = 0
+  let writeRate = TransferRate()
   while total < bytes {
+    try job?.checkCancellation()
     let n = Int(min(UInt64(4 * 1024 * 1024), bytes - total))
     let b = try source.read(upToCount: n) ?? Data()
     try require(b.count == n, t("映像檔讀取不完整。", "The image could not be read completely."))
@@ -978,14 +1335,16 @@ func copyVerify(
     total += UInt64(n)
     try progress(
       0.5 * Double(total) / Double(bytes),
-      t("寫入 USB… ", "Writing to USB… ") + "\(sizeText(total)) / \(sizeText(bytes))"
+      t("寫入 USB… ", "Writing to USB… ") + writeRate.detail(total, bytes)
     )
   }
   try require(fsync(fd) == 0, t("USB 同步失敗。", "Could not flush the USB drive."))
   try require(lseek(fd, 0, SEEK_SET) == 0, t("無法從 USB 讀回。", "Could not read back from the USB drive."))
   total = 0
+  let readRate = TransferRate()
   var buffer = [UInt8](repeating: 0, count: 4 * 1024 * 1024)
   while total < bytes {
+    try job?.checkCancellation()
     let count = Int(min(UInt64(buffer.count), bytes - total))
     let n = Darwin.read(fd, &buffer, count)
     if n < 0 && errno == EINTR {
@@ -996,7 +1355,7 @@ func copyVerify(
     total += UInt64(n)
     try progress(
       0.5 + 0.5 * Double(total) / Double(bytes),
-      t("讀回驗證… ", "Verifying… ") + "\(sizeText(total)) / \(sizeText(bytes))"
+      t("讀回驗證… ", "Verifying… ") + readRate.detail(total, bytes)
     )
   }
   let a = hex(inputHash.finalize())
@@ -1007,7 +1366,13 @@ func copyVerify(
 
 /// Writes a prepared image to the drive, reads it all back, compares SHA-256 and ejects.
 /// The drive identity (IOKit registry ID, device path, capacity) is re-checked after every step that waits.
-func flashImage(_ image: URL, _ prepared: Prepared, _ target: USB, _ progress: (Double, String) -> Void) throws -> String {
+func flashImage(
+  _ image: URL,
+  _ prepared: Prepared,
+  _ target: USB,
+  job: WriteJob,
+  _ progress: (Double, String) -> Void
+) throws -> String {
   func sameDrive() throws -> USB {
     let c = try usbInfo(target.id)
     try require(
@@ -1016,6 +1381,7 @@ func flashImage(_ image: URL, _ prepared: Prepared, _ target: USB, _ progress: (
     )
     return c
   }
+  try job.checkCancellation()
   let current = try sameDrive()
   logLine("write start: \(current.label) image=\(prepared.bytes) bytes sha256=\(prepared.sha256)")
   // Reading a mounted volume of the drive makes macOS ask once for "Removable Volumes" access, if it hasn't yet.
@@ -1028,11 +1394,15 @@ func flashImage(_ image: URL, _ prepared: Prepared, _ target: USB, _ progress: (
       _ = try? FileManager.default.contentsOfDirectory(atPath: path)
     }
   }
+  try job.checkCancellation()
   progress(0, t("等待管理者授權…", "Waiting for administrator authorization…"))
   let fd = try authopen("/dev/r\(current.id)")
   var closed = false
   defer {
     if !closed {
+      if job.needsRewrite {
+        _ = fsync(fd)
+      }
       close(fd)
     }
   }
@@ -1044,6 +1414,7 @@ func flashImage(_ image: URL, _ prepared: Prepared, _ target: USB, _ progress: (
     t("開啟的裝置不是選定的 USB，已停止。", "The opened device is not the selected USB drive; stopped.")
   )
   _ = try sameDrive() // nothing may change while the password dialog was open
+  try job.checkCancellation()
   progress(0, t("卸載 USB…", "Unmounting USB…"))
   _ = try run("/usr/sbin/diskutil", ["unmountDisk", "/dev/\(current.id)"], timeout: 60)
   _ = try sameDrive()
@@ -1055,20 +1426,24 @@ func flashImage(_ image: URL, _ prepared: Prepared, _ target: USB, _ progress: (
       lseek(fd, off_t(tail), SEEK_SET) == off_t(tail),
       t("無法清除舊分割表尾端。", "Could not clear the old partition table backup.")
     )
+    try job.beginChangingDisk()
     try writeAll(fd, Data(repeating: 0, count: Int(current.bytes - tail)))
   }
   try require(lseek(fd, 0, SEEK_SET) == 0, t("無法定位 USB 起點。", "Could not seek to the start of the USB drive."))
   let source = try FileHandle(forReadingFrom: image)
   defer { try? source.close() }
-  let hash = try copyVerify(source, fd, prepared.bytes) { fraction, message in progress(fraction, message) }
+  try job.beginChangingDisk()
+  let hash = try copyVerify(source, fd, prepared.bytes, job: job) { fraction, message in progress(fraction, message) }
   try require(
     hash == prepared.sha256,
     t("暫存映像在寫入期間被改動，USB 驗證未通過。", "The prepared image changed while writing; USB verification failed.")
   )
+  try job.finishVerification()
+  progress(1, t("退出 USB…", "Ejecting USB…"))
   close(fd)
   closed = true
   logLine("verified \(current.id): sha256=\(hash)")
-  let eject = (try? run("/usr/sbin/diskutil", ["eject", "/dev/\(current.id)"], timeout: 60)) != nil
+  let eject = (try? sameDrive()) != nil && (try? run("/usr/sbin/diskutil", ["eject", "/dev/\(current.id)"], timeout: 60)) != nil
   return t("完成：已寫入並讀回驗證（SHA-256 相符）。", "Done: written and verified (SHA-256 matches). ") + (eject
     ? t("USB 已退出，可以拔除。", "The USB drive was ejected and can be removed.")
     : t("請先手動退出 USB 再拔除。", "Eject the USB drive before removing it."))
@@ -1084,11 +1459,11 @@ struct DiskTarget {
   let checkSame: () throws -> Void
   /// Gets permission (may show the password dialog) and returns a function that opens the raw device.
   /// The device itself is opened only later: diskutil can't erase a disk someone holds open.
-  let authorize: () throws -> () throws -> Int32
+  let authorize: () throws -> (open: () throws -> Int32, release: () -> Void)
 }
 
-func helperURL() throws -> URL {
-  let h = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/syslinux-mac")
+func helperURL(_ loader: FATBootloader) throws -> URL {
+  let h = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/\(loader.helperName)")
   try require(
     FileManager.default.isExecutableFile(atPath: h.path),
     t("App 裡缺少 syslinux-mac，請重新下載完整的 App。", "syslinux-mac is missing from the app. Download the complete app again.")
@@ -1097,11 +1472,11 @@ func helperURL() throws -> URL {
 }
 
 /// Runs the SYSLINUX helper; for "install" the device descriptor is its standard input.
-func runHelper(_ args: [String], stdin fd: Int32? = nil) throws -> Data {
+func runHelper(_ loader: FATBootloader, _ args: [String], stdin fd: Int32? = nil) throws -> Data {
   let p = Process()
   let out = Pipe()
   let err = Pipe()
-  p.executableURL = try helperURL()
+  p.executableURL = try helperURL(loader)
   p.arguments = args
   if let fd {
     p.standardInput = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
@@ -1165,12 +1540,101 @@ func scanTree(_ root: String) throws -> (entries: [TreeEntry], total: UInt64, sk
 }
 
 /// Where the ISO keeps isolinux.cfg; SYSLINUX is pointed there the same way Rufus does.
-func isolinuxConfig(_ root: String) -> String? {
-  ["isolinux/isolinux.cfg", "boot/isolinux/isolinux.cfg", "isolinux.cfg"]
-    .first { FileManager.default.fileExists(atPath: root + "/" + $0) }
+func isolinuxConfig(_ entries: [TreeEntry]) throws -> String {
+  let candidates = ["isolinux/isolinux.cfg", "boot/isolinux/isolinux.cfg", "isolinux.cfg"]
+  for candidate in candidates {
+    if let file = entries.first(where: { !$0.isDirectory && $0.path.lowercased() == candidate }) {
+      return file.path
+    }
+  }
+  throw Failure(t("ISO 裡找不到可複製的 isolinux.cfg 檔案。", "No copyable isolinux.cfg file was found in the ISO."))
 }
 
-func copyFile(_ from: String, _ to: String, _ progress: (UInt64) -> Void) throws {
+/// Reads common kernel arguments and GRUB search commands. ISOLINUX menu `LABEL` entries are not volume references.
+func bootLabels(in config: String) throws -> Set<String> {
+  let statements = config.replacingOccurrences(of: "\\\n", with: " ").split(whereSeparator: \.isNewline)
+  let valuePattern = #"(?:"([^"]+)"|'([^']+)'|((?:\\ |[^\s"';|&])+))"#
+  let arguments = try NSRegularExpression(pattern: #"(?i)\b(?:CDLABEL|LABEL)="# + valuePattern)
+  let searchLabel = try NSRegularExpression(pattern: #"(?i)(?:^|\s)(?:--label|-l)\s+(?:(?:--[\w=-]+)\s+)*"# + valuePattern)
+  let kernelCommands = ["append", "linux", "linuxefi", "linux16", "kernel", "options"]
+  var labels = Set<String>()
+  func add(_ raw: Substring?, kernelArgument: Bool) {
+    guard let raw, !raw.contains("$") else { return }
+    let value = kernelArgument ? raw.prefix { $0 != ":" } : raw
+    let decoded = value.replacingOccurrences(of: "\\ ", with: " ").replacingOccurrences(of: "\\x20", with: " ")
+    if !decoded.isEmpty {
+      labels.insert(decoded)
+    }
+  }
+  for line in statements {
+    guard let command = line.split(whereSeparator: \.isWhitespace).first?.lowercased() else { continue }
+    let isKernel = kernelCommands.contains(command)
+    guard isKernel || command == "search" else { continue }
+    let pattern = isKernel ? arguments : searchLabel
+    let text = String(line)
+    for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+      let value = (1...3).compactMap { Range(match.range(at: $0), in: text) }.first.map { text[$0] }
+      add(value, kernelArgument: isKernel)
+    }
+  }
+  return labels
+}
+
+func bootLabels(inMountedISO root: URL) throws -> Set<String> {
+  let keys: Set<URLResourceKey> = [.isSymbolicLinkKey, .isDirectoryKey]
+  let manager = FileManager.default
+  var labels = Set<String>()
+  let roots = ["isolinux", "syslinux", "boot", "EFI", "grub", "grub2"]
+  var configs = ["isolinux.cfg", "syslinux.cfg", "grub.cfg"].map { root.appendingPathComponent($0) }
+  for directory in roots {
+    let url = root.appendingPathComponent(directory)
+    guard
+      let values = try? url.resourceValues(forKeys: keys), values.isSymbolicLink == false, values.isDirectory == true,
+      let entries = manager.enumerator(at: url, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles])
+    else { continue }
+    for case let entry as URL in entries {
+      if entries.level > 6 || (try? entry.resourceValues(forKeys: keys).isSymbolicLink) == true {
+        entries.skipDescendants()
+        continue
+      }
+      if entry.pathExtension.lowercased() == "cfg" {
+        configs.append(entry)
+      }
+      if configs.count >= 64 {
+        break
+      }
+    }
+    if configs.count >= 64 {
+      break
+    }
+  }
+  for config in configs {
+    if let text = try readSmallText(config, limit: 256 * 1024) {
+      labels.formUnion(try bootLabels(in: text))
+    }
+  }
+  return labels
+}
+
+func inspectBootLabels(_ source: URL) throws -> Set<String> {
+  let mount = FileManager.default.temporaryDirectory.appendingPathComponent("usb-image-writer-labels-\(UUID().uuidString)")
+  try FileManager.default.createDirectory(at: mount, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { _ = rmdir(mount.path) }
+  _ = try run("/usr/bin/hdiutil", [
+    "attach",
+    "-readonly",
+    "-nobrowse",
+    "-noverify",
+    "-noautoopen",
+    "-mountpoint",
+    mount.path,
+    source.path,
+  ], timeout: 60)
+  defer { _ = try? run("/usr/bin/hdiutil", ["detach", mount.path], timeout: 60) }
+  return try bootLabels(inMountedISO: mount)
+}
+
+func copyFile(_ from: String, _ to: String, _ progress: (UInt64) throws -> Void) throws {
   let src = try FileHandle(forReadingFrom: URL(fileURLWithPath: from))
   defer { try? src.close() }
   try require(
@@ -1180,12 +1644,12 @@ func copyFile(_ from: String, _ to: String, _ progress: (UInt64) -> Void) throws
   let dst = try FileHandle(forWritingTo: URL(fileURLWithPath: to))
   defer { try? dst.close() }
   while let b = try src.read(upToCount: 8 * 1024 * 1024), !b.isEmpty { try dst.write(contentsOf: b)
-    progress(UInt64(b.count))
+    try progress(UInt64(b.count))
   }
   try dst.synchronize()
 }
 
-func sameContent(_ a: String, _ b: String, _ progress: (UInt64) -> Void) throws -> Bool {
+func sameContent(_ a: String, _ b: String, _ progress: (UInt64) throws -> Void) throws -> Bool {
   let x = try FileHandle(forReadingFrom: URL(fileURLWithPath: a))
   let y = try FileHandle(forReadingFrom: URL(fileURLWithPath: b))
   defer { try? x.close()
@@ -1200,7 +1664,7 @@ func sameContent(_ a: String, _ b: String, _ progress: (UInt64) -> Void) throws 
     if p.isEmpty {
       return true
     }
-    progress(UInt64(p.count))
+    try progress(UInt64(p.count))
   }
 }
 
@@ -1278,8 +1742,7 @@ func usbTarget(_ target: USB) -> DiskTarget {
     }
     let raw = "/dev/r\(target.id)"
     let auth = try preauthorize(raw)
-    return {
-      defer { AuthorizationFree(auth, []) }
+    return (open: {
       let fd = try authopen(raw, auth: auth)
       var opened = stat()
       var device = stat()
@@ -1291,18 +1754,27 @@ func usbTarget(_ target: USB) -> DiskTarget {
         throw Failure(t("開啟的裝置不是選定的 USB，已停止。", "The opened device is not the selected USB drive; stopped."))
       }
       return fd
-    }
+    }, release: { AuthorizationFree(auth, []) })
   })
 }
 
-/// Rufus-style write: MBR + one active FAT32 partition named after the ISO label, every ISO file copied,
-/// syslinux.cfg pointing at the ISO's isolinux.cfg, SYSLINUX 4.07 installed, then every file read back and compared.
-func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Double, String) -> Void) throws -> String {
+/// FAT32 write: MBR + one active partition named after the ISO label, every ISO file copied,
+/// syslinux.cfg pointing at the ISO's isolinux.cfg, matching SYSLINUX installed, then every file read back and compared.
+func writeFAT32(
+  _ iso: URL,
+  _ target: DiskTarget,
+  eject: Bool,
+  operation: WriteJob? = nil,
+  _ progress: (Double, String) -> Void
+) throws -> String {
+  try operation?.checkCancellation()
   let a = try analyze(iso)
   if let problem = a.fat32Error {
     throw Failure(problem)
   }
+  guard let loader = a.fatBootloader else { throw Failure(t("找不到相容的 SYSLINUX。", "No compatible SYSLINUX is available.")) }
   let label = a.label
+  let sourceStamp = try verifyAdjacentChecksum(iso, job: operation, progress: progress) ?? ImageStamp(iso)
   let job = FileManager.default.temporaryDirectory.appendingPathComponent(
     "usb-image-writer-\(UUID().uuidString)",
     isDirectory: true
@@ -1320,10 +1792,12 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
   )
   defer { _ = try? run("/usr/bin/hdiutil", ["detach", mnt, "-force"], timeout: 60) }
   let tree = try scanTree(mnt)
-  guard let config = isolinuxConfig(mnt) else { throw Failure(t(
-    "ISO 裡找不到 isolinux.cfg。",
-    "isolinux.cfg was not found in the ISO."
-  )) }
+  try operation?.checkCancellation()
+  let config = try isolinuxConfig(tree.entries)
+  try require(!tree.entries.contains { $0.isDirectory && $0.path.lowercased() == "syslinux.cfg" }, t(
+    "ISO 根目錄的 syslinux.cfg 是資料夾，無法安裝開機設定。",
+    "The ISO has a directory named syslinux.cfg where the boot configuration must be installed."
+  ))
   // What goes on the drive: every ISO file, plus (like Rufus) the EFI folder from the ISO's EFI boot image when the
   // ISO has no EFI folder of its own. Rufus writes those names in upper case, so this does too.
   var copies = tree.entries.map { (src: mnt + "/" + $0.path, dst: $0.path, dir: $0.isDirectory, bytes: $0.bytes) }
@@ -1376,23 +1850,45 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
     total + 64 * 1024 * 1024 <= target.bytes,
     t("USB 容量不足：需要約 ", "The USB drive is too small: it needs about ") + sizeText(total + 64 * 1024 * 1024) + t("。", ".")
   )
-  let ldlinux = try runHelper(["emit"])
-  let mbrCode = try runHelper(["mbr"])
+  let ldlinux = try runHelper(loader, ["emit"])
+  let mbrCode = try runHelper(loader, ["mbr"])
+  let coreModule = try loader.coreModule()
+  let rootCore = copies.first { $0.dst.lowercased() == "ldlinux.c32" }
   try require(ldlinux.count > 30_000 && mbrCode.count == 440, t("SYSLINUX 檔案不完整。", "The SYSLINUX files are incomplete."))
+  try require(!copies.contains { $0.dst.lowercased() == "ldlinux.sys" }, t(
+    "ISO 根目錄已包含 ldlinux.sys，無法保留該檔並安裝 SYSLINUX。",
+    "The ISO already has ldlinux.sys at its root, where SYSLINUX must install its boot file."
+  ))
+  if let coreModule {
+    try require(coreModule.starts(with: [0x7f, 0x45, 0x4c, 0x46]), t("SYSLINUX 模組已損壞。", "The SYSLINUX module is damaged."))
+    if let rootCore {
+      let isMatching = !rootCore.dir && rootCore.bytes == coreModule.count &&
+        (try? Data(contentsOf: URL(fileURLWithPath: rootCore.src))) == coreModule
+      try require(isMatching, t(
+        "ISO 根目錄的 ldlinux.c32 與內建的 SYSLINUX \(loader.rawValue) 不相符。",
+        "The ISO's root ldlinux.c32 differs from the bundled SYSLINUX \(loader.rawValue) module."
+      ))
+    }
+  }
   logLine(
     "fat32 start: \(iso.lastPathComponent) label=\(label) \(a.isolinux ?? "") files=\(tree.entries.count) bytes=\(total) config=\(config) skipped=\(tree.skipped.count)\(efiNote) target=\(target.id)"
   )
 
   // Everything above only read. From here on the drive is changed, so authorize first: cancelling leaves it untouched.
+  try operation?.checkCancellation()
   try target.checkSame()
   progress(0, t("等待管理者授權…", "Waiting for administrator authorization…"))
-  let openRaw = try target.authorize()
+  let authorization = try target.authorize()
+  defer { authorization.release() }
   try target.checkSame()
+  try sourceStamp.check(iso)
 
   progress(0, t("建立 FAT32 分割區…", "Creating the FAT32 partition…"))
+  try operation?.beginChangingDisk()
   _ = try run("/usr/sbin/diskutil", ["eraseDisk", "FAT32", label, "MBRFormat", "/dev/\(target.id)"], timeout: 300)
   try target.checkSame()
   let partition = target.id + "s1"
+  try operation?.checkCancellation()
   let info = try diskInfo(partition)
   let offset = number(info, "PartitionMapPartitionOffset")
   try require(offset > 0 && offset % 512 == 0, t("無法確認 FAT32 分割區的位置。", "Could not locate the FAT32 partition."))
@@ -1423,23 +1919,28 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
   FileManager.default.createFile(atPath: volume + "/.fseventsd/no_log", contents: Data())
 
   var copied: UInt64 = 0
-  var last = Date.distantPast
-  func tick(_ n: UInt64, _ base: Double, _ text: String) {
+  var last = -1.0
+  var rate = TransferRate()
+  func tick(_ n: UInt64, _ base: Double, _ text: String) throws {
+    try operation?.checkCancellation()
     copied += n
-    if Date().timeIntervalSince(last) > 0.2 {
-      last = Date()
-      progress(base + 0.5 * Double(copied) / Double(max(total, 1)), text + " \(sizeText(copied)) / \(sizeText(total))")
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - last > 0.2 || copied == total {
+      last = now
+      progress(base + 0.5 * Double(copied) / Double(max(total, 1)), text + " " + rate.detail(copied, total))
     }
   }
   for c in copies {
+    try operation?.checkCancellation()
     let to = volume + "/" + c.dst
     if c.dir {
       try FileManager.default.createDirectory(atPath: to, withIntermediateDirectories: true)
       continue
     }
     try FileManager.default.createDirectory(atPath: (to as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-    try copyFile(c.src, to) { tick($0, 0, t("複製檔案…", "Copying files…")) }
+    try copyFile(c.src, to) { try tick($0, 0, t("複製檔案…", "Copying files…")) }
   }
+  try operation?.checkCancellation()
   if !FileManager.default.fileExists(atPath: volume + "/syslinux.cfg") {
     let dir = "/" + (config as NSString).deletingLastPathComponent
     // Same text and CRLF line endings as the syslinux.cfg Rufus writes.
@@ -1447,6 +1948,9 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
     try Data(cfg.utf8).write(to: URL(fileURLWithPath: volume + "/syslinux.cfg"))
   }
   try ldlinux.write(to: URL(fileURLWithPath: volume + "/ldlinux.sys"))
+  if let coreModule, rootCore == nil {
+    try coreModule.write(to: URL(fileURLWithPath: volume + "/ldlinux.c32"))
+  }
   // Hidden + read-only, like Rufus, so nobody deletes or edits the boot loader by accident.
   try require(
     chflags(volume + "/ldlinux.sys", UInt32(UF_HIDDEN | UF_IMMUTABLE)) == 0,
@@ -1458,9 +1962,10 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
   sync()
   _ = try run("/usr/sbin/diskutil", ["unmount", partition], timeout: 120)
   try target.checkSame()
+  try operation?.checkCancellation()
 
   progress(0.5, t("安裝 SYSLINUX 開機程式…", "Installing the SYSLINUX boot loader…"))
-  let fd = try openRaw()
+  let fd = try authorization.open()
   var closed = false
   defer {
     if !closed {
@@ -1468,7 +1973,8 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
     }
   }
   try target.checkSame()
-  let installed = String(decoding: try runHelper(["install", String(offset)], stdin: fd), as: UTF8.self)
+  try operation?.checkCancellation()
+  let installed = String(decoding: try runHelper(loader, ["install", String(offset)], stdin: fd), as: UTF8.self)
     .trimmingCharacters(in: .whitespacesAndNewlines)
   logLine("fat32 \(installed)")
   // MBR: SYSLINUX boot code, partition table kept, first partition marked active.
@@ -1485,13 +1991,16 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
   try require(pread(fd, &after, 512, 0) == 512 && after == mbr, t("MBR 驗證失敗。", "MBR verification failed."))
   close(fd)
   closed = true
+  try operation?.checkCancellation()
 
   // Read every file back from the drive and compare it with the ISO.
   let check = try mountPrivately(partition, at: mountFolder)
   copied = 0
+  rate = TransferRate()
   for c in copies where !c.dir {
+    try operation?.checkCancellation()
     try require(
-      try sameContent(c.src, check + "/" + c.dst) { tick($0, 0.5, t("讀回驗證…", "Verifying…")) },
+      try sameContent(c.src, check + "/" + c.dst) { try tick($0, 0.5, t("讀回驗證…", "Verifying…")) },
       t("讀回內容不符：", "Read-back mismatch: ") + c.dst
     )
   }
@@ -1500,13 +2009,30 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
       .fileExists(atPath: check + "/syslinux.cfg"),
     t("USB 上缺少 SYSLINUX 檔案。", "SYSLINUX files are missing on the USB drive.")
   )
+  if let coreModule {
+    let path = check + "/" + (rootCore?.dst ?? "ldlinux.c32")
+    try require(try Data(contentsOf: URL(fileURLWithPath: path)) == coreModule, t(
+      "SYSLINUX 的 ldlinux.c32 讀回驗證失敗。",
+      "SYSLINUX ldlinux.c32 failed read-back verification."
+    ))
+  }
   let leftovers = appleDoubleFiles(check).filter { !isoNames.contains($0.lowercased()) }
   try require(leftovers.isEmpty, t("USB 上仍有 macOS 的 ._ 檔案：", "macOS ._ files are still on the drive: ") + (leftovers.first ?? ""))
+  try sourceStamp.check(iso)
+  try target.checkSame()
+  try operation?.finishVerification()
+  progress(1, eject ? t("退出 USB…", "Ejecting USB…") : t("卸載映像…", "Unmounting image…"))
   logLine("fat32 verified \(fileCount) files, \(total) bytes")
-  _ = try run("/usr/sbin/diskutil", [eject ? "eject" : "unmountDisk", "/dev/\(target.id)"], timeout: 120)
+  let didEject: Bool
+  if eject {
+    didEject = (try? run("/usr/sbin/diskutil", ["eject", "/dev/\(target.id)"], timeout: 120)) != nil
+  } else {
+    _ = try run("/usr/sbin/diskutil", ["unmountDisk", "/dev/\(target.id)"], timeout: 120)
+    didEject = false
+  }
   var note = t("完成：已建立 FAT32（", "Done: FAT32 drive \"") + label + t("），複製並逐一讀回驗證 ", "\" created; ") + "\(fileCount)" + t(
-    " 個檔案，SYSLINUX 4.07 已安裝。",
-    " files copied and verified, SYSLINUX 4.07 installed. "
+    " 個檔案，SYSLINUX \(loader.rawValue) 已安裝。",
+    " files copied and verified, SYSLINUX \(loader.rawValue) installed. "
   )
   if !tree.skipped.isEmpty {
     note += t(
@@ -1515,13 +2041,20 @@ func writeFAT32(_ iso: URL, _ target: DiskTarget, eject: Bool, _ progress: (Doub
     )
   }
   if eject {
-    note += t("USB 已退出，可以拔除。", "The USB drive was ejected and can be removed.")
+    note += didEject
+      ? t("USB 已退出，可以拔除。", "The USB drive was ejected and can be removed.")
+      : t("請先手動退出 USB 再拔除。", "Eject the USB drive before removing it.")
   }
   return note
 }
 
 /// "Save Image Only" for FAT32: builds the same layout inside a raw disk image file.
-func makeFAT32Image(_ iso: URL, _ output: URL, _ progress: (Double, String) -> Void) throws -> String {
+func makeFAT32Image(
+  _ iso: URL,
+  _ output: URL,
+  operation: WriteJob? = nil,
+  _ progress: (Double, String) -> Void
+) throws -> String {
   try require(
     !FileManager.default.fileExists(atPath: output.path),
     t("輸出檔已存在，請換一個檔名。", "The output file already exists. Choose another name.")
@@ -1531,15 +2064,18 @@ func makeFAT32Image(_ iso: URL, _ output: URL, _ progress: (Double, String) -> V
     throw Failure(problem)
   }
   let size = (a.bytes + a.bytes / 20 + 128 * 1024 * 1024) / (1024 * 1024) * (1024 * 1024)
+  try operation?.checkCancellation()
   let fd = open(output.path, O_CREAT | O_EXCL | O_RDWR, S_IRUSR | S_IWUSR)
-  try require(fd >= 0 && ftruncate(fd, off_t(size)) == 0, t("無法建立映像檔。", "Could not create the image file."))
-  close(fd)
+  try require(fd >= 0, t("無法建立映像檔。", "Could not create the image file."))
   var ok = false
   defer {
     if !ok {
       try? FileManager.default.removeItem(at: output)
     }
   }
+  let resized = ftruncate(fd, off_t(size)) == 0
+  close(fd)
+  try require(resized, t("無法設定映像檔大小。", "Could not set the image file size."))
   let attached = String(
     decoding: try run(
       "/usr/bin/hdiutil",
@@ -1556,22 +2092,41 @@ func makeFAT32Image(_ iso: URL, _ output: URL, _ progress: (Double, String) -> V
     "Could not attach the image file."
   )) }
   let id = String(dev.dropFirst(5))
-  defer { _ = try? run("/usr/bin/hdiutil", ["detach", dev, "-force"], timeout: 60) }
+  let attachmentID = try registryID(id)
+  let imagePath = output.resolvingSymlinksInPath().standardizedFileURL.path
+  func isAttachedImage() throws -> Bool {
+    let data = try run("/usr/bin/hdiutil", ["info", "-plist"], timeout: 20)
+    let info = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+    return (info?["images"] as? [[String: Any]] ?? []).contains { image in
+      guard let path = image["image-path"] as? String, let devices = image["system-entities"] as? [[String: Any]] else {
+        return false
+      }
+      return URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path == imagePath &&
+        devices.contains { $0["dev-entry"] as? String == dev }
+    }
+  }
+  defer {
+    if (try? isAttachedImage()) == true {
+      _ = try? run("/usr/bin/hdiutil", ["detach", dev, "-force"], timeout: 60)
+    }
+  }
   let target = DiskTarget(id: id, bytes: size, checkSame: {
     let d = try diskDescription(id)
     try require(
-      number(d, kDADiskDescriptionMediaSizeKey as String) == size && d[kDADiskDescriptionMediaWholeKey as String] as? Bool ==
-        true,
+      try registryID(id) == attachmentID &&
+        isAttachedImage() &&
+        d[kDADiskDescriptionMediaWholeKey as String] as? Bool == true &&
+        number(d, kDADiskDescriptionMediaSizeKey as String) == size,
       t("映像裝置已改變。", "The image device changed.")
     )
   }, authorize: {
-    {
+    (open: {
       let fd = open("/dev/r" + id, O_RDWR)
       try require(fd >= 0, t("無法開啟映像裝置。", "Could not open the image device."))
       return fd
-    }
+    }, release: { })
   })
-  let note = try writeFAT32(iso, target, eject: false, progress)
+  let note = try writeFAT32(iso, target, eject: false, operation: operation, progress)
   ok = true
   return note
 }
@@ -1878,6 +2433,75 @@ func spacer() -> NSView {
   return v
 }
 
+// MARK: - AppUpdates
+
+final class AppUpdates: NSObject, SPUUpdaterDelegate, NSMenuItemValidation {
+  var controller: SPUStandardUpdaterController?
+  var pendingInstallation: (() -> Void)?
+
+  var isBusy = false {
+    didSet {
+      guard !isBusy, pendingInstallation != nil else { return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !self.isBusy, let install = self.pendingInstallation else { return }
+        self.pendingInstallation = nil
+        install()
+      }
+    }
+  }
+
+  func start() {
+    controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+  }
+
+  func requireIdle() throws {
+    try require(
+      !isBusy,
+      t("請等映像處理或 USB 寫入完成後再更新。", "Wait until image preparation or USB writing finishes before updating.")
+    )
+  }
+
+  @objc
+  func checkForUpdates(_ sender: Any?) {
+    guard !isBusy, controller?.updater.canCheckForUpdates == true else { return }
+    controller?.checkForUpdates(sender)
+  }
+
+  @objc
+  func toggleAutomaticChecks(_ sender: NSMenuItem) {
+    guard !isBusy, let updater = controller?.updater else { return }
+    updater.automaticallyChecksForUpdates.toggle()
+    sender.state = updater.automaticallyChecksForUpdates ? .on : .off
+  }
+
+  func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+    guard let updater = controller?.updater else { return false }
+    if menuItem.action == #selector(toggleAutomaticChecks(_:)) {
+      menuItem.state = updater.automaticallyChecksForUpdates ? .on : .off
+      return !isBusy
+    }
+    return !isBusy && updater.canCheckForUpdates
+  }
+
+  func updater(_: SPUUpdater, mayPerform _: SPUUpdateCheck) throws {
+    try requireIdle()
+  }
+
+  func postponeInstallation(_ install: @escaping () -> Void) -> Bool {
+    guard isBusy else { return false }
+    pendingInstallation = install
+    return true
+  }
+
+  func updater(
+    _: SPUUpdater,
+    shouldPostponeRelaunchForUpdate _: SUAppcastItem,
+    untilInvokingBlock installHandler: @escaping () -> Void
+  ) -> Bool {
+    postponeInstallation(installHandler)
+  }
+}
+
 // MARK: - App
 
 let pageWidth: CGFloat = 580
@@ -1885,7 +2509,7 @@ let cardInner: CGFloat = 580 - 36
 
 // MARK: - App
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
   var window: NSWindow!
   let page = PageView()
   var analysis: Analysis?
@@ -1894,9 +2518,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var selected: UInt64?
   var usbError: String?
   var loadingUSBs = true
-  var busy = false
+  let updates = AppUpdates()
   var fraction = 0.0
   var progressText = ""
+  var writeJob: WriteJob?
+  var cancellingWrite = false
   var result: (Level, String)?
   var popup: NSPopUpButton!
   var progress: NSProgressIndicator!
@@ -1904,6 +2530,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var statusLabel: NSTextField!
   var writeButton: NSButton!
   var saveButton: NSButton!
+  var cancelButton: NSButton!
   var lockable = [NSControl]()
   var options = [OptionRow]()
   var refreshWork: DispatchWorkItem?
@@ -1912,6 +2539,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
   var previewMode = false
   var previewState = "ready"
   var previewOut = ""
+
+  var busy = false {
+    didSet { updates.isBusy = busy }
+  }
 
   var selectedUSB: USB? {
     usbs.first { $0.registry == selected }
@@ -1923,8 +2554,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   /// Upper bound of the prepared size; isohybrid pads to a 255×63 cylinder.
   var neededBytes: UInt64 {
-    guard let a = analysis else { return 0 }
-    return a.bytes + (mode == .hybrid ? 255 * 63 * 512 : mode == .fat32 ? 64 * 1024 * 1024 : 512)
+    analysis?.requiredBytes(for: mode) ?? 0
   }
 
   var capacityOK: Bool {
@@ -1951,6 +2581,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     page.canDrop = { [weak self] in !(self?.busy ?? true) }
     buildMenu()
     if !previewMode {
+      UNUserNotificationCenter.current().delegate = self
       watchDisks()
       refreshUSB()
     }
@@ -1960,6 +2591,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     NSApp.activate(ignoringOtherApps: true)
     if previewMode {
       preview(previewState, previewOut)
+    } else {
+      updates.start()
     }
   }
 
@@ -1972,6 +2605,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       keyEquivalent: ""
     )
+    appMenu.addItem(.separator())
+    appMenu.addItem(
+      withTitle: t("檢查更新…", "Check for Updates…"),
+      action: #selector(AppUpdates.checkForUpdates(_:)),
+      keyEquivalent: ""
+    ).target = updates
+    appMenu.addItem(
+      withTitle: t("自動檢查更新", "Automatically Check for Updates"),
+      action: #selector(AppUpdates.toggleAutomaticChecks(_:)),
+      keyEquivalent: ""
+    ).target = updates
     appMenu.addItem(.separator())
     appMenu.addItem(
       withTitle: t("隱藏 USB Image Writer", "Hide USB Image Writer"),
@@ -2190,7 +2834,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     writeButton.keyEquivalent = "\r"
     writeButton.controlSize = .large
     saveButton.controlSize = .large
-    let buttons = hstack([saveButton, spacer(), writeButton], 10)
+    cancelButton = NSButton(title: t("取消寫入", "Cancel Write"), target: self, action: #selector(cancelWrite))
+    cancelButton.bezelStyle = .rounded
+    cancelButton.controlSize = .large
+    let buttons = hstack([saveButton, spacer(), cancelButton, writeButton], 10)
     buttons.widthAnchor.constraint(equalToConstant: pageWidth).isActive = true
     let f = vstack([progress, hstack([statusIcon, statusLabel], 8, .top), buttons], 12)
     f.setCustomSpacing(18, after: f.arrangedSubviews[1])
@@ -2215,7 +2862,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     let status: (Level?, String)
     if busy {
-      status = (nil, progressText)
+      status = (
+        nil,
+        cancellingWrite
+          ? t("正在停止，請等候並保持 USB 連接…", "Stopping. Keep the USB drive connected while the app finishes…")
+          : progressText
+      )
     } else if let result {
       status = result
     } else if let usbError, usbs.isEmpty {
@@ -2268,6 +2920,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     for o in options { o.alphaValue = busy ? 0.6 : 1 }
     saveButton.isEnabled = !busy && analysis != nil && modeAvailable
     writeButton.isEnabled = !busy && analysis != nil && modeAvailable && selectedUSB != nil && capacityOK
+    cancelButton.isHidden = writeJob == nil
+    cancelButton.isEnabled = writeJob?.canCancel == true
+    if !previewMode {
+      let badge = writeJob.map { _ in "\(Int(min(1, max(0, fraction)) * 100))%" }
+      if NSApp.dockTile.badgeLabel != badge {
+        NSApp.dockTile.badgeLabel = badge
+      }
+    }
   }
 
   func showProgress(_ value: Double, _ text: String) {
@@ -2275,6 +2935,40 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
       self.progressText = text
       self.updateControls()
     }
+  }
+
+  @objc
+  func cancelWrite() {
+    guard writeJob?.requestCancellation() == true else { return }
+    cancellingWrite = true
+    updateControls()
+  }
+
+  func notifyWriteFinished(_ target: USB) {
+    let center = UNUserNotificationCenter.current()
+    let content = UNMutableNotificationContent()
+    content.title = t("USB 寫入完成", "USB write complete")
+    content.body = t("已寫入並驗證「\(target.name)」。", "“\(target.name)” was written and verified.")
+    let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+    center.requestAuthorization(options: [.alert]) { granted, error in
+      if let error {
+        logLine("notification authorization: \(error.localizedDescription)")
+      }
+      guard granted else { return }
+      center.add(request) { error in
+        if let error {
+          logLine("completion notification: \(error.localizedDescription)")
+        }
+      }
+    }
+  }
+
+  func userNotificationCenter(
+    _: UNUserNotificationCenter,
+    willPresent _: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .list])
   }
 
   @objc
@@ -2384,20 +3078,26 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     a.beginSheetModal(for: window)
   }
 
-  func fail(_ error: Error) {
+  func fail(_ error: Error, needsRewrite: Bool = false) {
     busy = false
     fraction = 0
     logLine("failed: \(error.localizedDescription)")
-    result = (.bad, error.localizedDescription)
+    let rewrite = needsRewrite
+      ? "\n\n" + t(
+        "USB 已開始清除或寫入，需要完整重寫後才能使用。",
+        "Erasing or writing had started. Rewrite the entire USB drive before using it."
+      )
+      : ""
+    result = (.bad, error.localizedDescription + rewrite)
     render()
     if error is PermissionBlocked {
       let a = NSAlert()
       a.alertStyle = .warning
       a.messageText = t("需要允許 USB Image Writer 存取磁碟", "Allow USB Image Writer to access disks")
       a.informativeText = error.localizedDescription + "\n\n" + t(
-        "請到「系統設定 › 隱私權與安全性 › 完整磁碟取用權限」，打開 USB Image Writer（沒有的話按 + 加入），然後重新開啟 App 再寫入一次。USB 沒有被改動。",
-        "Open System Settings › Privacy & Security › Full Disk Access, turn on USB Image Writer (add it with + if it isn't listed), then reopen the app and write again. The USB drive was not changed."
-      )
+        "請到「系統設定 › 隱私權與安全性 › 完整磁碟取用權限」，打開 USB Image Writer（沒有的話按 + 加入），然後重新開啟 App 再寫入一次。",
+        "Open System Settings › Privacy & Security › Full Disk Access, turn on USB Image Writer (add it with + if it isn't listed), then reopen the app and write again."
+      ) + rewrite
       a.addButton(withTitle: t("打開隱私權設定", "Open Privacy Settings"))
       a.addButton(withTitle: t("好", "OK"))
       a.beginSheetModal(for: window) { r in
@@ -2412,7 +3112,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     alert(
       t("沒有完成", "Not completed"),
-      error.localizedDescription + "\n\n" + t("詳細紀錄：", "Details: ") + "~/Library/Logs/USB Image Writer.log"
+      error.localizedDescription + rewrite + "\n\n" + t("詳細紀錄：", "Details: ") + "~/Library/Logs/USB Image Writer.log"
     )
   }
 
@@ -2458,12 +3158,40 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
   @objc
   func writeUSB() {
     guard !busy, let a = analysis, modeAvailable, let target = selectedUSB, capacityOK else { return }
-    let source = a.url
     let selectedMode = mode
-    do { try validateTarget(source, target) } catch { fail(error)
-      refreshUSB()
-      return
+    busy = true
+    result = nil
+    fraction = 0
+    progressText = t("檢查開機卷標…", "Checking boot labels…")
+    render()
+    DispatchQueue.global(qos: .userInitiated).async {
+      let outcome = Result { () throws -> String? in
+        try validateTarget(a.url, target)
+        guard a.isISO, !a.label.isEmpty else { return nil }
+        do {
+          let mismatches = try inspectBootLabels(a.url).subtracting([a.label]).sorted()
+          guard !mismatches.isEmpty else { return nil }
+          let labels = mismatches.prefix(4).joined(separator: ", ") + (mismatches.count > 4 ? "…" : "")
+          return t(
+            "開機設定引用的卷標（\(labels)）與寫入後的卷標「\(a.label)」不符。部分開機選項可能找不到安裝檔。",
+            "Boot settings refer to volume labels (\(labels)) that differ from “\(a.label)”. Some boot entries may not find the installer."
+          )
+        } catch {
+          logLine("boot label inspection: \(error.localizedDescription)")
+          return t("無法檢查 ISO 的開機卷標設定。", "Could not check the ISO's boot label settings.")
+        }
+      }
+      DispatchQueue.main.async {
+        switch outcome {
+        case .success(let warning): self.confirmWrite(a.url, target, selectedMode, warning: warning)
+        case .failure(let error): self.fail(error)
+          self.refreshUSB()
+        }
+      }
     }
+  }
+
+  func confirmWrite(_ source: URL, _ target: USB, _ selectedMode: WriteMode, warning: String?) {
     let confirm = NSAlert()
     confirm.alertStyle = .critical
     confirm.messageText = t("要清除這顆 USB 嗎？", "Erase this USB drive?")
@@ -2478,6 +3206,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         "Everything on this drive will be overwritten and cannot be recovered. It is verified after writing and then ejected."
       ),
     ].joined(separator: "\n")
+    if let warning {
+      confirm.informativeText += "\n\n" + warning
+    }
     if target.large {
       confirm.informativeText += "\n\n" + t(
         "⚠️ 這顆磁碟超過 256 GB，看起來比較像外接硬碟而不是隨身碟。請確認它真的是要清除的那一顆。",
@@ -2487,12 +3218,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     confirm.addButton(withTitle: t("清除並寫入", "Erase and Write")).hasDestructiveAction = true
     confirm.addButton(withTitle: t("取消", "Cancel")).keyEquivalent = "\u{1b}"
     confirm.beginSheetModal(for: window) { r in
-      guard r == .alertFirstButtonReturn else { self.result = (
-        .info,
-        t("已取消，USB 沒有被改動。", "Cancelled. The USB drive was not changed.")
-      )
-      self.updateControls()
-      return
+      guard r == .alertFirstButtonReturn else { self.busy = false
+        self.result = (
+          .info,
+          t("已取消，USB 沒有被改動。", "Cancelled. The USB drive was not changed.")
+        )
+        self.render()
+        self.refreshUSB()
+        return
       }
       self.startWrite(source, target, selectedMode)
     }
@@ -2500,60 +3233,68 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
   func startWrite(_ source: URL, _ target: USB, _ selectedMode: WriteMode) {
     busy = true
+    let operation = WriteJob()
+    writeJob = operation
+    cancellingWrite = false
     result = nil
     fraction = 0
     progressText = t("準備映像…", "Preparing image…")
     render()
     DispatchQueue.global(qos: .userInitiated).async {
-      // Per-user private temp folder; the prepared copy is a clone, so it costs almost no space on APFS.
-      let job = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "usb-image-writer-\(UUID().uuidString)",
-        isDirectory: true
-      )
-      defer { try? FileManager.default.removeItem(at: job) }
-      do {
-        if selectedMode == .fat32 {
-          let message = try writeFAT32(source, usbTarget(target), eject: true) { self.showProgress($0, $1) }
-          DispatchQueue.main.async {
-            self.busy = false
-            self.fraction = 1
-            self.selected = nil
-            self.result = (.ok, message)
-            self.render()
-            self.refreshUSB()
-          }
-          return
+      let sleepAssertion = preventIdleSleep()
+      defer {
+        if let sleepAssertion {
+          IOPMAssertionRelease(sleepAssertion)
         }
+      }
+      let outcome = Result { () throws -> String in
+        try operation.checkCancellation()
+        if selectedMode == .fat32 {
+          return try writeFAT32(source, usbTarget(target), eject: true, operation: operation) { self.showProgress($0, $1) }
+        }
+        // Per-user private temp folder; the prepared copy is a clone, so it costs almost no space on APFS.
+        let job = FileManager.default.temporaryDirectory.appendingPathComponent(
+          "usb-image-writer-\(UUID().uuidString)",
+          isDirectory: true
+        )
+        defer { try? FileManager.default.removeItem(at: job) }
         try FileManager.default.createDirectory(
           at: job,
           withIntermediateDirectories: false,
           attributes: [.posixPermissions: 0o700]
         )
         let image = job.appendingPathComponent("prepared.img")
-        let prepared = try prepare(source, image, mode: selectedMode) {
+        let prepared = try prepare(source, image, mode: selectedMode, job: operation) {
           self.showProgress($0 * 0.2, t("準備映像：", "Preparing: ") + $1)
         }
         try require(prepared.bytes <= target.bytes, t("USB 容量不足。", "The USB drive is too small."))
-        let message = try flashImage(image, prepared, target) { self.showProgress(0.2 + 0.8 * $0, $1) }
-        DispatchQueue.main.async {
+        return try flashImage(image, prepared, target, job: operation) { self.showProgress(0.2 + 0.8 * $0, $1) }
+      }
+      DispatchQueue.main.async {
+        self.writeJob = nil
+        self.cancellingWrite = false
+        switch outcome {
+        case .success(let message):
           self.busy = false
           self.fraction = 1
           self.selected = nil
           self.result = (.ok, message)
           self.render()
-          self.refreshUSB()
-        }
-      } catch is Cancelled {
-        DispatchQueue.main.async {
+          self.notifyWriteFinished(target)
+
+        case .failure(let error) where error is Cancelled:
           self.busy = false
           self.fraction = 0
-          self.result = (.info, t("已取消授權，USB 沒有被改動。", "Authorization cancelled. The USB drive was not changed."))
+          self.result = operation.needsRewrite
+            ? (.warn, t("已停止。USB 已開始清除或寫入，需要完整重寫。", "Stopped. Erasing or writing had started. Rewrite the entire USB drive."))
+            : (.info, t("已取消，USB 上的資料未改動。", "Cancelled. The USB drive's data was unchanged."))
           self.render()
-          self.refreshUSB()
+
+        case .failure(let error):
+          self.fail(error, needsRewrite: operation.needsRewrite)
         }
-      } catch { DispatchQueue.main.async { self.fail(error)
         self.refreshUSB()
-      } }
+      }
     }
   }
 
@@ -2578,13 +3319,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         url: iso,
         bytes: 5_922_201_600,
         isISO: true,
-        label: "LINUX_INSTALL",
+        label: "LINUX_MEDIA",
         hasBootSector: false,
         hasGPT: false,
         hasElTorito: true,
         hybridError: nil,
-        isolinux: "ISOLINUX 4.05",
-        fat32Error: nil
+        isolinux: "ISOLINUX 4.05"
       )
       mode = .fat32
       usbs = [demo]
@@ -2609,11 +3349,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
       showWhy = true
     }
     if state == "busy" {
+      mode = .exact
       busy = true
+      writeJob = WriteJob()
       fraction = 0.56
-      progressText = t("寫入 USB… ", "Writing to USB… ") + "2.86 GB / 5.93 GB"
+      progressText = t(
+        "寫入 USB… 2.86 GB / 5.93 GB · 25 MB/s · 本階段約剩 2 分鐘",
+        "Writing to USB… 2.86 GB / 5.93 GB · 25 MB/s · ~2m left in this step"
+      )
     }
     if state == "done" {
+      mode = .exact
       selected = nil
       fraction = 1
       result = (
@@ -2628,18 +3374,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
       let v = self.page
       v.layoutSubtreeIfNeeded()
-      if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+      do {
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { throw Failure("Could not capture the preview.") }
         v.cacheDisplay(in: v.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+        guard let png = rep.representation(using: .png, properties: [:]) else { throw Failure("Could not encode the preview.") }
+        try png.write(to: URL(fileURLWithPath: path), options: .atomic)
+        exit(0)
+      } catch {
+        FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8))
+        exit(1)
       }
-      exit(0)
     }
   }
 }
 
 // MARK: - Self-test
 
-func selfTest() throws {
+func selfTest(virtualISO: URL? = nil) throws {
   func expectFailure(_ what: String, _ body: () throws -> Void) throws {
     do { try body() } catch { return }
     throw Failure("not rejected: \(what)")
@@ -2648,6 +3399,16 @@ func selfTest() throws {
   try expectFailure("path traversal") { _ = try usbInfo("../disk0") }
   try expectFailure("internal disk") { _ = try usbInfo("disk0") }
   try expectFailure("missing disk") { _ = try usbInfo("disk999") }
+  let stores = [["DeviceIdentifier": "disk0s2"], ["DeviceIdentifier": "disk2s2"]]
+  let backing = try apfsVolumeDisks(parent: "disk3", stores: stores) { id in
+    ["ParentWholeDisk": id == "disk0s2" ? "disk0" : "disk2"]
+  }
+  try require(backing == ["disk0", "disk2", "disk3"], "APFS backing disks")
+  try expectFailure("missing APFS stores") { _ = try apfsVolumeDisks(parent: "disk3", stores: nil) { _ in [:] } }
+  try expectFailure("unresolved second APFS store") {
+    _ = try apfsVolumeDisks(parent: "disk3", stores: stores) { id in id == "disk0s2" ? ["ParentWholeDisk": "disk0"] : [:] }
+  }
+  try require(try !startupDisks().isEmpty, "startup disk lookup")
   let dir = FileManager.default.temporaryDirectory.appendingPathComponent("usb-image-writer-test-\(UUID().uuidString)")
   try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
   defer { try? FileManager.default.removeItem(at: dir) }
@@ -2680,9 +3441,96 @@ func selfTest() throws {
   try expectFailure("existing output") { _ = try prepare(input, raw, mode: .exact) { _, _ in } }
   try require(try Data(contentsOf: raw) == rawData, "existing file damaged on refusal")
 
+  let checksum = dir.appendingPathComponent("input.sha256")
+  let md5 = dir.appendingPathComponent("input.md5")
+  let checked = dir.appendingPathComponent("checksummed.img")
+  try Data("MD5 (input) = \(hex(Insecure.MD5.hash(data: data)))\n".utf8).write(to: md5)
+  try Data("\(String(repeating: "0", count: 64))  input\n".utf8).write(to: checksum)
+  do {
+    _ = try prepare(input, checked, mode: .exact) { _, _ in }
+    throw Failure("SHA-256 mismatch was ignored")
+  } catch let error as Failure {
+    try require(error.message == t(
+      "映像的 SHA-256 與相鄰校驗碼不符。請重新下載映像。",
+      "The image's SHA-256 does not match the adjacent checksum. Download the image again."
+    ), "wrong checksum failure: \(error.message)")
+  }
+  try require(!FileManager.default.fileExists(atPath: checked.path), "invalid checksum left output behind")
+  try FileManager.default.removeItem(at: checksum)
+  try require(try verifyAdjacentChecksum(input, job: nil) { _, _ in } != nil, "BSD MD5 sidecar not verified")
+  let sha = hex(SHA256.hash(data: data))
+  try Data("\(String(repeating: "0", count: 64))  unrelated.iso\n\(sha) *input\n".utf8).write(to: checksum)
+  try require(try prepare(input, checked, mode: .exact) { _, _ in }.sourceSHA256 == sha, "GNU checksum filename selection")
+
+  let configTree = dir.appendingPathComponent("config-tree")
+  let bootConfig = configTree.appendingPathComponent("BOOT/ISOLINUX/ISOLINUX.CFG")
+  try FileManager.default.createDirectory(at: bootConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+  try FileManager.default.createDirectory(
+    at: configTree.appendingPathComponent("isolinux.cfg"),
+    withIntermediateDirectories: false
+  )
+  try FileManager.default.createSymbolicLink(at: bootConfig, withDestinationURL: input)
+  try expectFailure("uncopyable boot configuration") { _ = try isolinuxConfig(scanTree(configTree.path).entries) }
+  try FileManager.default.removeItem(at: bootConfig)
+  try Data("DEFAULT menu.c32".utf8).write(to: bootConfig)
+  try require(try isolinuxConfig(scanTree(configTree.path).entries) == "BOOT/ISOLINUX/ISOLINUX.CFG", "boot configuration path")
+
+  let labels = try bootLabels(in: #"""
+    LABEL menu-entry
+    # append inst.stage2=hd:LABEL=IGNORE
+    append initrd=initrd.img inst.stage2=hd:LABEL=INSTALL_15:/install.img
+    linuxefi /vmlinuz root=live:CDLABEL=Linux\x20Media
+    search --no-floppy --label --set=root 'Another Label'
+    search --fs-uuid --set=root abcd
+    """#)
+  try require(labels == ["INSTALL_15", "Linux Media", "Another Label"], "boot config label detection: \(labels)")
+  let cancelledBeforeErase = WriteJob()
+  try require(cancelledBeforeErase.requestCancellation(), "pre-erase cancellation rejected")
+  try expectFailure("write after pre-erase cancellation") { try cancelledBeforeErase.beginChangingDisk() }
+  try require(!cancelledBeforeErase.needsRewrite, "untouched drive marked for rewrite")
+  let cancelledDuringWrite = WriteJob()
+  try cancelledDuringWrite.beginChangingDisk()
+  try source.seek(toOffset: 0)
+  try require(lseek(fd, 0, SEEK_SET) == 0, "test output seek")
+  do {
+    _ = try copyVerify(source, fd, UInt64(data.count), job: cancelledDuringWrite) { _, _ in
+      _ = cancelledDuringWrite.requestCancellation()
+    }
+    throw Failure("raw copy continued after cancellation")
+  } catch is Cancelled {
+    try require(cancelledDuringWrite.needsRewrite, "partial USB copy not marked for rewrite")
+    try require(lseek(fd, 0, SEEK_CUR) == 4 * 1024 * 1024, "raw copy wrote another block after cancellation")
+  }
+  let verified = WriteJob()
+  try verified.beginChangingDisk()
+  try verified.finishVerification()
+  try require(!verified.requestCancellation() && !verified.needsRewrite, "verified drive can still be cancelled")
+
+  if let virtualISO {
+    let expectedLabel = try analyze(virtualISO).label
+    try require(try inspectBootLabels(virtualISO).contains(expectedLabel), "fixture boot config label not recognized")
+    let partial = dir.appendingPathComponent("partial.img")
+    let operation = WriteJob()
+    do {
+      _ = try makeFAT32Image(virtualISO, partial, operation: operation) { fraction, _ in
+        if fraction > 0, operation.needsRewrite {
+          _ = operation.requestCancellation()
+        }
+      }
+      throw Failure("FAT32 copy continued after cancellation")
+    } catch is Cancelled {
+      try require(operation.needsRewrite, "partial FAT32 write not marked for rewrite")
+      try require(!FileManager.default.fileExists(atPath: partial.path), "cancelled virtual FAT32 image was not removed")
+    }
+    print("PASS: real ISO boot label detected, cancellation during virtual FAT32 copy and cleanup")
+  }
+
   // Analysis and recommendation
   let plain = try analyze(input)
   try require(!plain.isISO && !plain.usbReady && plain.recommended == .exact && !plain.hybridOK, "analysis of plain data")
+  try require(FATBootloader(isolinux: "ISOLINUX 4.05") == .legacy, "legacy installer selection")
+  try require(FATBootloader(isolinux: "ISOLINUX 6.03") == .version603, "6.03 installer selection")
+  try require(FATBootloader(isolinux: "ISOLINUX 6.04") == nil, "unsupported build accepted")
   var mbr = data
   mbr[510] = 0x55
   mbr[511] = 0xaa
@@ -2691,7 +3539,15 @@ func selfTest() throws {
   try require(try analyze(mbrFile).usbReady && (try analyze(mbrFile)).recommended == .exact, "analysis of MBR image")
 
   // Compare: identical, then known differing ranges
-  try require(try compare(input.path, raw.path).differing == 0, "compare identical prefix")
+  try require(try compare(input.path, raw.path).matchesReference, "complete reference matches padded target")
+  try require(try !compare(raw.path, input.path).matchesReference, "truncated target reported as identical")
+  var aligned = try analyze(raw)
+  try require(aligned.requiredBytes(for: .exact) == exact.bytes, "exact fit rejected")
+  try require(plain.requiredBytes(for: .exact) == exact.bytes, "exact padding not counted")
+  let cylinder: UInt64 = 255 * 63 * 512
+  try require(plain.requiredBytes(for: .hybrid) == 2 * cylinder, "hybrid cylinder padding")
+  aligned.alreadyHybrid = true
+  try require(aligned.requiredBytes(for: .hybrid) == aligned.bytes, "already prepared hybrid padded again")
   var changed = data
   changed[440] ^= 1
   changed[441] ^= 1
@@ -2704,6 +3560,13 @@ func selfTest() throws {
   try require(
     diff.differing == 5 && diff.ranges.count == 2 && diff.ranges[0] == (440, 4) && diff.ranges[1] == (5_000_000, 1),
     "compare ranges"
+  )
+  for offset in stride(from: 0, to: 200, by: 2) { changed[offset] ^= 1 }
+  try changed.write(to: changedFile)
+  let fragmented = try compare(input.path, changedFile.path)
+  try require(
+    fragmented.rangeCount == 102 && fragmented.ranges.count == 50 && fragmented.differing == 105,
+    "bounded difference report"
   )
 
   // authopen hands back a working descriptor (a file the user owns, so no password dialog)
@@ -2719,20 +3582,53 @@ func selfTest() throws {
     try mbrID(input, bytes: 1) == (try mbrID(input, bytes: 1)) && (try mbrID(input, bytes: 1)) != (try mbrID(input, bytes: 2)),
     "deterministic MBR id"
   )
+
+  // An update must wait for image preparation/write/read-back to finish before relaunching.
+  let updates = AppUpdates()
+  try updates.requireIdle()
+  updates.isBusy = true
+  try expectFailure("update while writing") { try updates.requireIdle() }
+  var installed = false
+  try require(updates.postponeInstallation { installed = true }, "update was not postponed")
+  try require(!installed, "update interrupted a write")
+  updates.isBusy = false
+  updates.isBusy = true
+  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+  try require(!installed, "update interrupted a new write")
+  updates.isBusy = false
+  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+  try require(installed && updates.pendingInstallation == nil, "deferred update did not resume")
   print(
-    "PASS: device guards, 10.5MB multi-buffer write/readback, exact copy padding/hash, invalid hybrid input, existing-output protection, image analysis, compare ranges, authopen descriptor, deterministic MBR id"
+    "PASS: device guards, 10.5MB multi-buffer write/readback, exact copy padding/hash, invalid hybrid input, existing-output protection, image analysis, compare ranges, authopen descriptor, deterministic MBR id, update/write exclusion and deferred installation"
   )
+  print("PASS: adjacent SHA-256/MD5 checksums, boot labels, cancellation before erase, during raw copy, and after verification")
 }
 
 // MARK: - Main
 
 @main
 enum Main {
+  static let usage = """
+    Usage:
+      --prepare exact|hybrid INPUT OUTPUT   prepare an image file (never touches disks)
+      --inspect IMAGE                       show what the app detects and recommends
+      --make-fat32-image ISO OUT.img        build a FAT32 + SYSLINUX layout in a disk image file
+      --compare A B                         byte-compare files or an external USB (diskN, needs sudo); read-only
+      --list-usbs                           list eligible external USB drives
+      --check-target exact|fat32|hybrid IMAGE diskN   read-only target check
+      --self-test [TEST_ISO]                run built-in tests (optional FAT32 virtual cancellation fixture)
+      --preview OUT.png [zh|en] [empty|ready|why|windows|busy|done]   render a UI screenshot
+    """
+
   static func main() {
     let args = CommandLine.arguments
+    if args.count == 2, args[1] == "--help" {
+      print(usage)
+      return
+    }
     do {
-      if args.count == 2, args[1] == "--self-test" {
-        try selfTest()
+      if (2...3).contains(args.count), args[1] == "--self-test" {
+        try selfTest(virtualISO: args.count == 3 ? URL(fileURLWithPath: args[2]) : nil)
         return
       }
       if args.count == 2, args[1] == "--list-usbs" {
@@ -2769,18 +3665,13 @@ enum Main {
       }
       if args.count == 5, args[1] == "--check-target", let mode = WriteMode(rawValue: args[2]) {
         let source = URL(fileURLWithPath: args[3])
-        if mode == .fat32 {
-          if let e = try analyze(source).fat32Error {
-            throw Failure(e)
-          }
-        } else {
-          _ = try inspectImage(
-            source,
-            mode
-          )
+        let analysis = try analyze(source)
+        if let problem = analysis.unavailableReason(mode) {
+          throw Failure(problem)
         }
         let usb = try usbInfo(args[4])
         try validateTarget(source, usb)
+        try require(usb.bytes >= analysis.requiredBytes(for: mode), t("USB 容量不足。", "The USB drive is too small."))
         print("PASS (read-only): \(usb.label)")
         return
       }
@@ -2797,17 +3688,7 @@ enum Main {
           delegate.previewState = args[i + 3]
         }
       } else if args.count > 1, args[1].hasPrefix("--") {
-        throw Failure("""
-          Usage:
-            --prepare exact|hybrid INPUT OUTPUT   prepare an image file (never touches disks)
-            --inspect IMAGE                       show what the app detects and recommends
-            --make-fat32-image ISO OUT.img        build the Rufus-style FAT32 + SYSLINUX layout in a disk image file
-            --compare A B                         byte-compare files or an external USB (diskN, needs sudo); read-only
-            --list-usbs                           list eligible external USB drives
-            --check-target exact|fat32|hybrid IMAGE diskN   read-only target check
-            --self-test                           run built-in tests
-            --preview OUT.png [zh|en] [empty|ready|why|windows|busy|done]   render a UI screenshot
-          """)
+        throw Failure(usage)
       }
       app.delegate = delegate
       app.run()

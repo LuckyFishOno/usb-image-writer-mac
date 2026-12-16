@@ -1,8 +1,19 @@
-<?xml version="1.0" standalone="yes"?><!-- sparkle-sign-warning:
+<?xml version="1.0" standalone="yes"?>
+<!-- sparkle-sign-warning:
 IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
---><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+-->
+<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
     <channel>
         <title>USB Image Writer</title>
+        <item>
+            <title>1.1.1</title>
+            <pubDate>Wed, 16 Dec 2026 14:13:33 +0800</pubDate>
+            <link>https://github.com/LuckyFishOno/usb-image-writer-mac/releases</link>
+            <sparkle:version>3</sparkle:version>
+            <sparkle:shortVersionString>1.1.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1.1/USB-Image-Writer-for-Mac-1.1.1.zip" length="13526626" type="application/octet-stream" sparkle:edSignature="8hTabf6y2amVjvp67/CgzSW+MxqqDq8xxlrBDeHOytl9bninVDoNFMylFgNyht2cz3hYSneeeglzeRx2DLfZAg=="/>
+        </item>
         <item>
             <title>1.1</title>
             <pubDate>Mon, 07 Dec 2026 11:32:07 +0800</pubDate>
@@ -10,10 +21,11 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
             <sparkle:version>2</sparkle:version>
             <sparkle:shortVersionString>1.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.dmg" length="13799379" type="application/octet-stream" sparkle:edSignature="r4wj8XJTYCoLGElgi0BJHmVB4N3ZehLJCQY83wxN1A6KGQ7qo/0u1Lcf5eOIQJnkSNFQkSGOtN1TuFt/u0PHBQ=="></enclosure>
+            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.dmg" length="13799379" type="application/octet-stream" sparkle:edSignature="r4wj8XJTYCoLGElgi0BJHmVB4N3ZehLJCQY83wxN1A6KGQ7qo/0u1Lcf5eOIQJnkSNFQkSGOtN1TuFt/u0PHBQ=="/>
         </item>
     </channel>
-</rss><!-- sparkle-signatures:
-edSignature: 2ZBGINduOVmBSLN2dyFCpjFf3f9FZ6yrPp/7mb2sMCQg7kMF3zbugUUXo/iAHAtAgYONM1GGruEILezuni3vDw==
-length: 1161
+</rss>
+<!-- sparkle-signatures:
+edSignature: HYS7EqH4yDzKdrO4T55kWPoiGaxKgmiGOsmlu1HcBX8QmDzqbi1mLTKMGqg+EUc6zTn5emRplW4UIG6AO+EDAw==
+length: 1874
 -->

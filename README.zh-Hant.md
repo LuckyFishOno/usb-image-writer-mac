@@ -29,9 +29,9 @@ App 會先檢查映像並建議寫入方式，點「**怎麼判斷的？**」可
 
 ## 下載
 
-[**下載 USB Image Writer 1.1（.dmg）**](https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.dmg)
+[**下載 USB Image Writer 1.1（.dmg）**](https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1.1/USB-Image-Writer-for-Mac-1.1.1.dmg)
 
-開啟 DMG，將 USB Image Writer 拖到視窗內的「應用程式」捷徑。
+開啟 DMG，將 USB Image Writer 拖到「應用程式」資料夾。
 
 App 沒有經過 Apple 公證。第一次開啟請按右鍵 →「**打開**」，或執行：
 
@@ -69,7 +69,7 @@ xattr -dr com.apple.quarantine "/Applications/USB Image Writer.app"
 
 ## 限制
 
-- 已在 QEMU 測試 Legacy BIOS 開機，先前版本也已測過實體 USB 寫入。UEFI 開機尚未驗證。
+- 已在 QEMU 測試 Legacy BIOS 開機。Transcend 8GB 曾因驗證掛載位置而報錯，後續獨立讀回 700 個檔案（5.93 GB）全部相符；修正後的掛載流程已通過虛擬映像測試。實體 PC 開機及 UEFI 開機尚未驗證。
 - FAT32 模式需要 ISOLINUX 3.x、4.x 或 6.03，單一檔案須小於 4 GB。其他 6.x 版本需要對應的開機元件。
 - 不支援 Windows 安裝 ISO，也不是 Ventoy 式的多系統開機。
 

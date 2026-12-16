@@ -29,9 +29,9 @@ The app inspects the image and recommends a method. **How was this detected?** s
 
 ## Download
 
-[**Download USB Image Writer 1.1 (.dmg)**](https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.dmg)
+[**Download USB Image Writer 1.1.1 (.dmg)**](https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1.1/USB-Image-Writer-for-Mac-1.1.1.dmg)
 
-Open the DMG and drag USB Image Writer onto the Applications shortcut.
+Open the DMG and drag USB Image Writer into your Applications folder.
 
 The app isn't notarized. The first time, right-click it → **Open**, or run:
 
@@ -70,7 +70,7 @@ to finish. Version 1.0 users must install the first Sparkle-enabled version manu
 
 ## Limitations
 
-- Legacy BIOS boot is tested in QEMU. Physical USB writing is tested on earlier builds. UEFI boot is unverified.
+- Legacy BIOS boot is tested in QEMU. On a Transcend 8 GB drive, 700 files (5.93 GB) were independently read back and matched after an earlier verification-mount error. The revised mount handling passed virtual-image tests. Physical PC boot and UEFI boot remain unverified.
 - FAT32 mode needs ISOLINUX 3.x, 4.x or 6.03 and no single file ≥ 4 GB. Other 6.x builds require matching boot components that are not bundled.
 - Windows installer ISOs and Ventoy-style multi-boot are not supported.
 

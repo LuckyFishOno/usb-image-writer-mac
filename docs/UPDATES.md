@@ -1,6 +1,6 @@
 # Sparkle updates
 
-Version 1.1 (build 2) adds Sparkle 2.10.1. The app menu includes **Check for
+Version 1.1.1 uses build 3. Version 1.1 (build 2) introduced Sparkle 2.10.1. The app menu includes **Check for
 Updates…** and **Automatically Check for Updates** (also translated to Traditional
 Chinese). Checks are enabled by default, run on Sparkle's daily schedule, and can
 be disabled in the menu. Downloading and installing always require user action.
@@ -11,8 +11,12 @@ already requested update restart until the operation finishes. CLI commands and
 ## Update source and trust
 
 - Feed: `https://raw.githubusercontent.com/LuckyFishOno/usb-image-writer-mac/main/appcast.xml`
-- The public 1.1 release uses `v1.1/USB-Image-Writer-for-Mac-1.1.dmg` on GitHub
-  Releases. The local packaging command below produces a ZIP.
+- Version 1.1.1 (build 3) downloads its signed ZIP from GitHub Releases.
+  The DMG is available for manual installation.
+- The app reads the stable feed URL above, configured by `SUFeedURL`.
+  An `appcast.xml` Release asset is an optional snapshot for inspection and
+  archiving. Uploading it does not replace the live feed on `main`.
+  Keep the existing URL for installed clients.
 - Both feed and archive must carry valid Ed25519 signatures. Archives are verified
   before extraction. The public key is in `resources/sparkle-public-key.txt` and is
   embedded as `SUPublicEDKey`.
@@ -43,7 +47,7 @@ uses Python 3 for this verification and only produces local files.
 Verify the resulting package without private-key access:
 
 ```bash
-python3 tests/verify_update_package.py --archive dist/USB-Image-Writer-for-Mac-1.1.zip
+python3 tests/verify_update_package.py --archive dist/USB-Image-Writer-for-Mac-1.1.1.zip
 ```
 
 This checks the feed and archive against the embedded public key, their version
@@ -53,7 +57,7 @@ Keep `CFBundleVersion` strictly increasing for every release. Set both version
 values explicitly for later releases, for example:
 
 ```bash
-VERSION=1.2 BUILD=3 bash package.sh
+VERSION=1.1.2 BUILD=4 bash package.sh
 ```
 
 To regenerate only the feed after changing release information:
@@ -62,11 +66,24 @@ To regenerate only the feed after changing release information:
 bash tools/generate-appcast.sh
 ```
 
+## Build a manual-install DMG
+
+After packaging the ZIP, create a DMG containing the same app:
+
+```bash
+hdiutil create -volname "USB Image Writer" -srcfolder "USB Image Writer.app" -ov -format UDZO dist/USB-Image-Writer-for-Mac-1.1.1.dmg
+(cd dist && shasum -a 256 USB-Image-Writer-for-Mac-1.1.1.dmg > USB-Image-Writer-for-Mac-1.1.1.dmg.sha256)
+```
+
+This DMG contains the app. Drag it into the Applications folder to install.
+Do not run appcast generation again with multiple archives for the same build
+unless you intend to change the update archive.
+
 ## Publish a release
 
 1. Build and test the exact app to distribute, including `--self-test`. Verify the
    generated feed points to the intended release tag and ZIP filename.
-2. Create the GitHub release and upload the ZIP and SHA-256 file from `dist/`.
+2. Create the GitHub release with English release notes. Upload the DMG for manual installation, the ZIP for Sparkle, and both SHA-256 files. Optionally attach the unchanged signed `dist/appcast.xml` as a release snapshot.
 3. Confirm the uploaded ZIP matches the local SHA-256 and is publicly downloadable.
 4. Copy `dist/appcast.xml` to `appcast.xml`, commit it, and push it to `main`.
    Publish the feed **after** the archive, so clients never see a missing update.

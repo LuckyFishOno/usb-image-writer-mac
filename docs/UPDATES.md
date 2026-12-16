@@ -81,11 +81,30 @@ This DMG contains the app. Drag it into the Applications folder to install.
 Do not run appcast generation again with multiple archives for the same build
 unless you intend to change the update archive.
 
+## Release format
+
+Use three-component download versions and titles such as **USB Image Writer for Mac 1.1.1**.
+New tags use `vX.Y.Z`; the historical `v1.1` tag is retained.
+
+Every release has exactly five uploaded assets:
+
+- `USB-Image-Writer-for-Mac-X.Y.Z.dmg`
+- `USB-Image-Writer-for-Mac-X.Y.Z.dmg.sha256`
+- `USB-Image-Writer-for-Mac-X.Y.Z.zip`
+- `USB-Image-Writer-for-Mac-X.Y.Z.zip.sha256`
+- `appcast.xml`
+
+GitHub also supplies source archives automatically. Checksum files use archive basenames.
+Release notes are English and use **What's new**, **Install and update**, and
+**Assets and verification**, following an opening version and compatibility sentence.
+Describe actual verification and any remaining hardware limitations.
+The historical 1.1.0 feed selects its DMG; new releases select the ZIP.
+
 ## Publish a release
 
 1. Build and test the exact app to distribute, including `--self-test`. Verify the
    generated feed points to the intended release tag and ZIP filename.
-2. Create the GitHub release with English release notes. Upload the DMG for manual installation, the ZIP for Sparkle, and both SHA-256 files. Optionally attach the unchanged signed `dist/appcast.xml` as a release snapshot.
+2. Create the GitHub release with English release notes. Upload the DMG for manual installation, the ZIP for Sparkle, and both SHA-256 files. Attach the unchanged signed `dist/appcast.xml` as a release snapshot.
 3. Confirm the uploaded ZIP matches the local SHA-256 and is publicly downloadable.
 4. Copy `dist/appcast.xml` to `appcast.xml`, commit it, and push it to `main`.
    Publish the feed **after** the archive, so clients never see a missing update.

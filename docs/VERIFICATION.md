@@ -87,6 +87,35 @@ signature and self-test.
 
 On one test Mac, after a CD-style image with the same volume label had been mounted, macOS refused to mount a FAT32 volume with that label under `/Volumes` ("disenter error 49,668"), even on new virtual disks. The app now mounts the drive at a private folder while writing, so writing is not affected; Finder may still not show the drive on that Mac until it restarts. The drive's contents are fine.
 
+## Transcend 8 GB FAT32 file-copy benchmark — 2026-12-16
+
+A standalone Swift harness ran the previous and revised `copyFile` implementations
+against temporary directories on the existing FAT32 volume. Each run copied
+32 files of 64 KiB each. Elapsed time includes sync and normal unmount.
+After each remount, all files matched the source byte for byte. Verification
+and cleanup were outside the timing window.
+
+| Run order | Previous | Revised |
+| --- | ---: | ---: |
+| 1 | 6.320 s | |
+| 2 | | 4.819 s |
+| 3 | | 4.934 s |
+| 4 | 7.340 s | |
+
+Mean elapsed time fell from 6.83 to 4.88 seconds (29%). A separate 64 MiB
+single-file run took 18.93 seconds with the revised code and passed read-back.
+An earlier 128-file trial was excluded because Spotlight blocked unmount.
+These timings cover file copying on this drive only. No physical drive was
+repartitioned or used for raw writes. A virtual SYSLINUX 6.03 FAT32 image
+passed all six file comparisons, and the virtual cancellation test passed.
+
+## Local UI and recovery build — 2026-12-16
+
+- The built-in tests check Traditional Chinese and English messages for disk error `-69888`, POSIX I/O errors and timeouts. They also check the raw write, flush and read-back sequence using a temporary file.
+- Simulated device loss before erasure and after writing started prevented further operations. A simulated removal after successful verification did not flag a disconnect. Physical removal under load and a stalled kernel I/O call were not tested.
+- Cancellation of image saves, temporary output cleanup, late cancellation rejection, speed smoothing and log rotation passed. The FAT32 virtual fixture passed cancellation and a separate complete six-file read-back.
+- Generated Traditional Chinese and English previews for writing, saving and completion. Preview throughput and time values are illustrative.
+
 ## Not yet verified
 
 - Booting real PC hardware from a USB written by the app, and a complete installation.

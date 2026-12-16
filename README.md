@@ -54,6 +54,10 @@ Everything written is read back and compared before the drive is ejected.
 - The erase confirmation warns when a volume label in a recognized ISOLINUX or GRUB configuration differs from the image's volume label.
 - macOS stays awake during the write. The window shows speed and estimated time for the current step, and the Dock icon shows overall progress. Allow macOS notifications to see when the write finishes.
 - **Cancel Write** stops at the next safe point. If erasing or writing has started, rewrite the entire drive before using it.
+- **Cancel Save** stops at the next safe point and cleans up the partial image.
+- After verification, the window shows total time since confirmation and average write speed. The average includes flushing and excludes image preparation and read-back.
+- The write window tracks preparation, writing, flushing, verification and ejection. If progress stalls for 30 seconds, keep the drive connected while macOS responds. Common disk errors include troubleshooting steps in the selected language.
+- Choose **File › Open Log** to view diagnostics. The log rotates at 2 MiB and retains one previous copy.
 
 Starting with version 1.1, use **USB Image Writer › Check for Updates…** to get
 signed updates through Sparkle. **Automatically Check for Updates** controls the

@@ -22,4 +22,4 @@
 - `helpers/syslinux-mac.c` (GPL-2.0-or-later) is compiled with the archive's unmodified `libinstaller/` (`syslxmod.c`, `fs.c`, `setadv.c`) and `libfat/` sources, and with `bootsect`, `ldlinux.sys` and `mbr.bin` embedded through the archive's `bin2c.pl` (`tools/build-syslinux-helper.sh`).
 - `helpers/syslinux-4.07-aarch64.patch` is the only change: `libinstaller/syslxint.h` treats `__aarch64__` like x86 for unaligned little-endian access, so the helper builds for Apple Silicon.
 
-The locally written macOS UI and worker are in `USBImageWriter.swift`. They invoke the bundled Perl utility and the installer for the selected version as separate processes.
+The locally written macOS UI and worker are in `USBImageWriter.swift` and `Sources/`. They invoke the bundled Perl utility and the installer for the selected version as separate processes.

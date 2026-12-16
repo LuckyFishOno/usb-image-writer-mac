@@ -42,9 +42,9 @@ cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 cp resources/AppIcon.icns "$app/Contents/Resources/"
 
 for arch in arm64 x86_64; do
-  /usr/bin/xcrun swiftc -swift-version 5 -parse-as-library -O -target "$arch-apple-macos12.0" \
+  /usr/bin/xcrun swiftc -swift-version 5 -parse-as-library -O -whole-module-optimization -target "$arch-apple-macos12.0" \
     -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
-    USBImageWriter.swift -o "build/USBImageWriter-$arch"
+    USBImageWriter.swift Sources/*.swift -o "build/USBImageWriter-$arch"
 done
 /usr/bin/lipo -create build/USBImageWriter-arm64 build/USBImageWriter-x86_64 -output "$app/Contents/MacOS/USBImageWriter"
 

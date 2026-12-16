@@ -21,11 +21,11 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
             <sparkle:version>2</sparkle:version>
             <sparkle:shortVersionString>1.1</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>12.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.dmg" length="13799379" type="application/octet-stream" sparkle:edSignature="r4wj8XJTYCoLGElgi0BJHmVB4N3ZehLJCQY83wxN1A6KGQ7qo/0u1Lcf5eOIQJnkSNFQkSGOtN1TuFt/u0PHBQ=="/>
+            <enclosure url="https://github.com/LuckyFishOno/usb-image-writer-mac/releases/download/v1.1/USB-Image-Writer-for-Mac-1.1.0.dmg" length="13799379" type="application/octet-stream" sparkle:edSignature="r4wj8XJTYCoLGElgi0BJHmVB4N3ZehLJCQY83wxN1A6KGQ7qo/0u1Lcf5eOIQJnkSNFQkSGOtN1TuFt/u0PHBQ=="/>
         </item>
     </channel>
 </rss>
 <!-- sparkle-signatures:
-edSignature: HYS7EqH4yDzKdrO4T55kWPoiGaxKgmiGOsmlu1HcBX8QmDzqbi1mLTKMGqg+EUc6zTn5emRplW4UIG6AO+EDAw==
-length: 1874
+edSignature: y4bQyXTgasvXtZeVv9O37AXHANL8S0ZYEJSs70Dz3CIKUKquXcKHY82jGrAjXA0GLcvQMOTd1+mFSIBUuiOABQ==
+length: 1876
 -->

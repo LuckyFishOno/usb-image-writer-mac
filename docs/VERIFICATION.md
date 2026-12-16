@@ -4,7 +4,7 @@ What has been checked, and what has not. Emulator results are kept separate from
 
 Test images: two Linux installer ISOs (about 5.9 GB, ISOLINUX 4.05). Both have an El Torito BIOS boot entry but no MBR or GPT — written with `dd` or Etcher, they don't boot from USB.
 
-## Version 1.1 (build 2) — 2026-12-05
+## Version 1.1.0 (build 2; embedded app version 1.1) — 2026-12-05
 
 Initial local verification of version 1.1.
 

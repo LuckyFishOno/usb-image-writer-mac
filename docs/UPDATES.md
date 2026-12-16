@@ -1,6 +1,6 @@
 # Sparkle updates
 
-Version 1.1.1 uses build 3. Version 1.1 (build 2) introduced Sparkle 2.10.1. The app menu includes **Check for
+Version 1.1.1 uses build 3. Version 1.1.0 (build 2) introduced Sparkle 2.10.1. The app menu includes **Check for
 Updates…** and **Automatically Check for Updates** (also translated to Traditional
 Chinese). Checks are enabled by default, run on Sparkle's daily schedule, and can
 be disabled in the menu. Downloading and installing always require user action.
@@ -11,6 +11,8 @@ already requested update restart until the operation finishes. CLI commands and
 ## Update source and trust
 
 - Feed: `https://raw.githubusercontent.com/LuckyFishOno/usb-image-writer-mac/main/appcast.xml`
+- Release v1.1 uses the filename USB-Image-Writer-for-Mac-1.1.0.dmg.
+  Its embedded app version remains 1.1 (build 2); only the download name was normalized.
 - Version 1.1.1 (build 3) downloads its signed ZIP from GitHub Releases.
   The DMG is available for manual installation.
 - The app reads the stable feed URL above, configured by `SUFeedURL`.
